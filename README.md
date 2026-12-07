@@ -25,8 +25,14 @@ npm test
 
 يتم بناء الـ APK تلقائياً عبر GitHub Actions عند كل تحديث على `main`.
 
-- أحدث إصدار جاهز للتنزيل: من صفحة **Releases** في هذا المستودع.
+**رابط التنزيل المباشر:**
+
+https://github.com/Orabi20266/car-maintenance-app/releases/latest/download/car-maintenance-app.apk
+
+- صفحة الإصدارات: <https://github.com/Orabi20266/car-maintenance-app/releases/latest>
 - أو من تبويب **Actions** ← آخر تشغيل ناجح لـ «Build Android APK» ← Artifact باسم `car-maintenance-apk`.
+
+> ملف APK للتطوير (Debug) وليس موقّعاً للنشر على Google Play.
 
 ### البناء يدوياً
 
