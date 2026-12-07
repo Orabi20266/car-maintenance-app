@@ -1,0 +1,13 @@
+{
+  "name": "car-maintenance-app",
+  "version": "1.0.0",
+  "description": "تطبيق ويب لإدارة عمليات الصيانة الدورية للسيارات وسجلات الزبائن والتذكير قبل أسبوع من الموعد",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/app.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

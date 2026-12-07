@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>نظام إدارة الصيانة الدورية للسيارات</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title" id="sidebarWorkshopName">إدارة صيانة السيارات</div>
+          <div class="brand-subtitle">الجدولة والتذكير التلقائي</div>
+        </div>
+      </div>
+
+      <nav class="nav-menu" aria-label="القائمة الرئيسية">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-label">لوحة التحكم</span>
+        </button>
+        <button class="nav-item" data-view="customers">
+          <span class="nav-label">الزبائن والمركبات</span>
+        </button>
+        <button class="nav-item" data-view="maintenance">
+          <span class="nav-label">سجل الصيانة والمواعيد</span>
+        </button>
+        <button class="nav-item" data-view="reminders">
+          <span class="nav-label">مركز التذكيرات (قبل أسبوع)</span>
+          <span class="nav-badge hidden" id="navDueBadge">0</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-label">إعدادات التذكير والمركز</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="scheduler-pill" id="schedulerStatusPill">
+          <span class="dot"></span>
+          <span>الفحص التلقائي مفعل (قبل 7 أيام)</span>
+        </div>
+      </div>
+    </aside>
+    <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
+
+    <!-- Main Area -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-right">
+          <button class="menu-toggle" id="menuToggle" aria-label="فتح القائمة">☰</button>
+          <div>
+            <h1 class="page-title" id="pageTitle">لوحة التحكم</h1>
+            <p class="page-subtitle" id="pageSubtitle">متابعة مواعيد الصيانة الدورية والتنبيهات المستحقة</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-outline" id="btnQuickRunReminders">
+            فحص وإرسال التذكيرات المستحقة
+          </button>
+          <button class="btn btn-primary" id="btnQuickAddMaintenance">
+            + تسجيل صيانة وموعد قادم
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- View: Dashboard -->
+        <section id="view-dashboard" class="view active">
+          <div class="kpi-grid" id="dashboardKpis"></div>
+
+          <div class="grid-two">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>مستحقة للتذكير (خلال 7 أيام)</h2>
+                  <p class="muted">السيارات التي اقترب موعد صيانتها خلال أسبوع أو أقل</p>
+                </div>
+                <button class="btn btn-sm btn-outline" data-goto="reminders">عرض الكل</button>
+              </div>
+              <div id="dashboardDueList" class="card-body"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>صيانات متأخرة تحتاج متابعة</h2>
+                  <p class="muted">مركبات تجاوزت موعد الصيانة المحدد</p>
+                </div>
+                <button class="btn btn-sm btn-outline" data-goto="customers">إدارة المركبات</button>
+              </div>
+              <div id="dashboardOverdueList" class="card-body"></div>
+            </div>
+          </div>
+
+          <div class="grid-two">
+            <div class="card">
+              <div class="card-header">
+                <h2>آخر عمليات الصيانة المسجلة</h2>
+              </div>
+              <div id="dashboardRecentMaintenance" class="card-body"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>آخر التذكيرات المرسلة</h2>
+              </div>
+              <div id="dashboardRecentReminders" class="card-body"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View: Customers & Vehicles -->
+        <section id="view-customers" class="view">
+          <div class="toolbar">
+            <div class="search-box">
+              <input
+                type="search"
+                id="customerSearchInput"
+                placeholder="ابحث باسم الزبون، رقم الجوال، رقم اللوحة، أو نوع السيارة..."
+              />
+            </div>
+            <div class="toolbar-actions">
+              <button class="btn btn-outline" id="btnAddVehicleStandalone">+ إضافة مركبة لزبون</button>
+              <button class="btn btn-primary" id="btnAddCustomer">+ زبون جديد</button>
+            </div>
+          </div>
+          <div id="customersList" class="customers-grid"></div>
+        </section>
+
+        <!-- View: Maintenance & Scheduling -->
+        <section id="view-maintenance" class="view">
+          <div class="toolbar">
+            <div class="search-box">
+              <input
+                type="search"
+                id="maintenanceSearchInput"
+                placeholder="ابحث في سجل الصيانة (اسم الزبون، اللوحة، نوع الصيانة)..."
+              />
+            </div>
+            <div class="toolbar-actions">
+              <button class="btn btn-primary" id="btnNewMaintenanceView">+ تسجيل صيانة جديدة</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>سجل عمليات الصيانة الدورية</h2>
+            </div>
+            <div class="table-wrap" id="maintenanceTableWrap"></div>
+          </div>
+        </section>
+
+        <!-- View: Reminders Center -->
+        <section id="view-reminders" class="view">
+          <div class="info-banner">
+            <div>
+              <strong>آلية التذكير قبل أسبوع:</strong>
+              يقوم النظام بحساب تاريخ التذكير تلقائياً قبل موعد الصيانة القادم بـ <span id="leadDaysText">7</span> أيام، ويرسل التذكير للزبائن المستحقين دون تكرار لنفس الموعد.
+            </div>
+            <div class="banner-actions">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="includeOverdueCheckbox" />
+                <span>تضمين المواعيد المتأخرة</span>
+              </label>
+              <button class="btn btn-primary" id="btnRunRemindersNow">
+                تشغيل إرسال التذكيرات المستحقة الآن
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="tabs" id="reminderTabs">
+                <button class="tab active" data-rtab="due">مستحقة للتذكير (خلال 7 أيام)</button>
+                <button class="tab" data-rtab="overdue">متأخرة</button>
+                <button class="tab" data-rtab="upcoming">مجدولة لاحقاً</button>
+                <button class="tab" data-rtab="logs">سجل التذكيرات المرسلة</button>
+              </div>
+            </div>
+            <div class="card-body" id="remindersContent"></div>
+          </div>
+        </section>
+
+        <!-- View: Settings -->
+        <section id="view-settings" class="view">
+          <form id="settingsForm" class="card settings-card">
+            <div class="card-header">
+              <div>
+                <h2>إعدادات المركز والتذكير التلقائي</h2>
+                <p class="muted">تخصيص بيانات الورشة، مدة التذكير المسبق، وقنوات الإرسال</p>
+              </div>
+              <button type="submit" class="btn btn-primary">حفظ الإعدادات</button>
+            </div>
+
+            <div class="card-body form-grid">
+              <div class="form-group">
+                <label for="setWorkshopName">اسم مركز الصيانة</label>
+                <input type="text" id="setWorkshopName" name="workshop_name" required />
+              </div>
+
+              <div class="form-group">
+                <label for="setWorkshopPhone">رقم هاتف المركز</label>
+                <input type="text" id="setWorkshopPhone" name="workshop_phone" dir="ltr" />
+              </div>
+
+              <div class="form-group">
+                <label for="setReminderDays">إرسال التذكير قبل الموعد بـ (أيام)</label>
+                <input type="number" id="setReminderDays" name="reminder_days_before" min="1" max="60" required />
+                <small class="hint">الافتراضي: 7 أيام (أسبوع كامل قبل موعد الصيانة)</small>
+              </div>
+
+              <div class="form-group">
+                <label for="setAutoEnabled">التشغيل التلقائي للتذكيرات</label>
+                <select id="setAutoEnabled" name="auto_reminder_enabled">
+                  <option value="true">مفعل (فحص تلقائي كل ساعة وعند التشغيل)</option>
+                  <option value="false">معطل (إرسال يدوي فقط)</option>
+                </select>
+              </div>
+
+              <div class="form-group full-width">
+                <label for="setDeliveryMode">قناة / وضع إرسال التذكيرات التلقائي</label>
+                <select id="setDeliveryMode" name="delivery_mode">
+                  <option value="simulation">وضع المحاكاة والسجل المحلي + روابط واتساب جاهزة (لا يتطلب مفاتيح API)</option>
+                  <option value="webhook">بوابة Webhook خارجية (WhatsApp API / Twilio / UltraMsg / n8n / Make)</option>
+                  <option value="resend_email">البريد الإلكتروني عبر Resend API</option>
+                </select>
+              </div>
+
+              <div class="form-group conditional-field" data-mode="webhook">
+                <label for="setWebhookUrl">رابط Webhook URL</label>
+                <input type="url" id="setWebhookUrl" name="webhook_url" dir="ltr" placeholder="https://your-gateway.example.com/reminders" />
+              </div>
+
+              <div class="form-group conditional-field" data-mode="webhook">
+                <label for="setWebhookSecret">رمز المصادقة (Bearer Token - اختياري)</label>
+                <input type="password" id="setWebhookSecret" name="webhook_secret" dir="ltr" />
+              </div>
+
+              <div class="form-group conditional-field" data-mode="resend_email">
+                <label for="setResendKey">مفتاح Resend API Key</label>
+                <input type="password" id="setResendKey" name="resend_api_key" dir="ltr" placeholder="re_..." />
+              </div>
+
+              <div class="form-group conditional-field" data-mode="resend_email">
+                <label for="setResendFrom">بريد المرسل (From Email)</label>
+                <input type="email" id="setResendFrom" name="resend_from_email" dir="ltr" placeholder="reminders@workshop.com" />
+              </div>
+
+              <div class="form-group full-width">
+                <label for="setTemplate">قالب رسالة التذكير</label>
+                <textarea id="setTemplate" name="message_template" rows="4"></textarea>
+                <small class="hint">
+                  المتغيرات المتاحة:
+                  <code>{customer_name}</code>، <code>{car_info}</code>، <code>{plate_number}</code>،
+                  <code>{next_date}</code>، <code>{next_type}</code>، <code>{days_left_label}</code>،
+                  <code>{workshop_name}</code>، <code>{workshop_phone}</code>
+                </small>
+              </div>
+            </div>
+          </form>
+
+          <div class="card" style="margin-top: 16px;" id="backupCard">
+            <div class="card-header">
+              <div>
+                <h2>النسخ الاحتياطي ونقل البيانات</h2>
+                <p class="muted" id="storageModeNote">حفظ نسخة من سجلات الزبائن والصيانة أو استعادتها</p>
+              </div>
+            </div>
+            <div class="card-body" style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline" id="btnExportBackup">تصدير نسخة احتياطية (JSON)</button>
+              <label class="btn btn-outline" style="cursor:pointer;">
+                استيراد نسخة احتياطية
+                <input type="file" id="inputImportBackup" accept=".json,application/json" class="hidden" />
+              </label>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-bottom-nav" aria-label="التنقل السريع على الهاتف">
+    <button class="mobile-nav-item active" data-view="dashboard">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="3" width="7" height="7" rx="1"/>
+        <rect x="14" y="3" width="7" height="7" rx="1"/>
+        <rect x="3" y="14" width="7" height="7" rx="1"/>
+        <rect x="14" y="14" width="7" height="7" rx="1"/>
+      </svg>
+      <span>الرئيسية</span>
+    </button>
+    <button class="mobile-nav-item" data-view="customers">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+        <circle cx="9" cy="7" r="4"/>
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+        <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+      </svg>
+      <span>الزبائن</span>
+    </button>
+    <button class="mobile-nav-item" data-view="maintenance">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+      </svg>
+      <span>الصيانة</span>
+    </button>
+    <button class="mobile-nav-item" data-view="reminders">
+      <span class="mobile-nav-badge hidden" id="mobileDueBadge">0</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+        <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+      </svg>
+      <span>التذكيرات</span>
+    </button>
+    <button class="mobile-nav-item" data-view="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+      </svg>
+      <span>الإعدادات</span>
+    </button>
+  </nav>
+
+  <!-- Modal Root -->
+  <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true">
+    <div class="modal" id="modalBox">
+      <div class="modal-header">
+        <h3 id="modalTitle">عنوان</h3>
+        <button class="modal-close" id="modalCloseBtn" aria-label="إغلاق">×</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="localEngine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
