@@ -12,6 +12,17 @@ const DEFAULT_SETTINGS = {
   webhook_secret: '',
   resend_api_key: '',
   resend_from_email: '',
+  whatsapp_cloud_phone_number_id: '',
+  whatsapp_cloud_access_token: '',
+  whatsapp_cloud_template_name: '',
+  whatsapp_cloud_template_lang: 'ar',
+  whatsapp_cloud_api_version: 'v21.0',
+  whatsapp_cloud_template_params:
+    '{customer_name}\n{car_info} - {plate_number}\n{next_date}\n{days_left_label}',
+  whatsapp_gateway_provider: 'ultramsg',
+  whatsapp_gateway_instance: '',
+  whatsapp_gateway_token: '',
+  whatsapp_gateway_url: '',
   message_template:
     'مرحباً {customer_name}، نذكركم من {workshop_name} بأن موعد الصيانة الدورية القادمة لسيارتكم ({car_info} - لوحة: {plate_number}) سيكون بتاريخ {next_date} (متبقي {days_left_label}). يسعدنا تواصلكم لتأكيد الموعد على الرقم: {workshop_phone}',
 };

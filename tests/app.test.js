@@ -311,13 +311,13 @@ test('standalone offline engine supports CRUD, 7-day reminders, notifications, a
   });
   assert.equal(v.vehicle.plate_number, 'ر ك ب 8899');
 
-  const batch1 = engine.runDueRemindersBatch({ triggerType: 'auto' });
+  const batch1 = await engine.runDueRemindersBatch({ triggerType: 'auto' });
   assert.equal(batch1.sent, 1);
   assert.equal(notifications.length, 1);
   assert.ok(notifications[0].title.includes('طلال الشمري'));
 
   // Deduplication prevents repeating same reminder
-  const batch2 = engine.runDueRemindersBatch({ triggerType: 'auto' });
+  const batch2 = await engine.runDueRemindersBatch({ triggerType: 'auto' });
   assert.equal(batch2.sent, 0);
 
   // Export & restore into a fresh engine
@@ -335,5 +335,209 @@ test('standalone offline engine supports CRUD, 7-day reminders, notifications, a
   const dash = await engine2.handleRequest('/api/dashboard');
   assert.equal(dash.stats.customers, 1);
   assert.equal(dash.stats.vehicles, 1);
+  assert.equal(dash.stats.reminders_sent, 1);
+});
+
+test('WhatsApp Cloud API mode sends an approved template automatically', async () => {
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ messages: [{ id: 'wamid.test' }] }),
+    };
+  };
+  const ctx = createTestContext({ todayStr: '2026-12-06', seed: false, fetchImpl: mockFetch });
+  try {
+    await reqJson(ctx, '/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        delivery_mode: 'whatsapp_cloud',
+        whatsapp_cloud_phone_number_id: '1234567890',
+        whatsapp_cloud_access_token: 'EAAG-test-token',
+        whatsapp_cloud_template_name: 'maintenance_reminder',
+        whatsapp_cloud_template_lang: 'ar',
+        whatsapp_cloud_api_version: 'v21.0',
+      }),
+    });
+    const c = await reqJson(ctx, '/api/customers', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'نورة العتيبي', phone: '0551122334' }),
+    });
+    await reqJson(ctx, '/api/vehicles', {
+      method: 'POST',
+      body: JSON.stringify({
+        customer_id: c.body.customer.id,
+        make: 'تويوتا',
+        model: 'كورولا',
+        plate_number: 'ن و ر 1122',
+        next_maintenance_date: '2026-12-13',
+      }),
+    });
+
+    const run = await reqJson(ctx, '/api/reminders/run', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(run.status, 200);
+    assert.equal(run.body.sent, 1);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://graph.facebook.com/v21.0/1234567890/messages');
+    assert.equal(calls[0].init.headers.Authorization, 'Bearer EAAG-test-token');
+    assert.equal(calls[0].body.to, '966551122334');
+    assert.equal(calls[0].body.type, 'template');
+    assert.equal(calls[0].body.template.name, 'maintenance_reminder');
+    assert.equal(calls[0].body.template.language.code, 'ar');
+    assert.equal(calls[0].body.template.components[0].parameters.length, 4);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('WhatsApp external gateway (UltraMsg) sends to the configured instance', async () => {
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, text: async () => '{"sent":"true"}' };
+  };
+  const ctx = createTestContext({ todayStr: '2026-12-06', seed: false, fetchImpl: mockFetch });
+  try {
+    await reqJson(ctx, '/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        delivery_mode: 'whatsapp_gateway',
+        whatsapp_gateway_provider: 'ultramsg',
+        whatsapp_gateway_instance: 'instance123',
+        whatsapp_gateway_token: 'gateway-token',
+      }),
+    });
+    const c = await reqJson(ctx, '/api/customers', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'ماجد الحربي', phone: '966500000001' }),
+    });
+    await reqJson(ctx, '/api/vehicles', {
+      method: 'POST',
+      body: JSON.stringify({
+        customer_id: c.body.customer.id,
+        make: 'هونداي',
+        model: 'أكسنت',
+        plate_number: 'م ج د 4455',
+        next_maintenance_date: '2026-12-08',
+      }),
+    });
+
+    const run = await reqJson(ctx, '/api/reminders/run', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(run.body.sent, 1);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.ultramsg.com/instance123/messages/chat');
+    assert.equal(calls[0].body.token, 'gateway-token');
+    assert.equal(calls[0].body.to, '966500000001');
+    assert.ok(calls[0].body.body.includes('ماجد الحربي'));
+  } finally {
+    ctx.close();
+  }
+});
+
+test('permanently deletes all operational data but keeps settings', async () => {
+  const ctx = createTestContext({ todayStr: '2026-12-06', seed: true });
+  try {
+    const before = await reqJson(ctx, '/api/dashboard');
+    assert.ok(before.body.stats.customers > 0);
+    assert.ok(before.body.stats.vehicles > 0);
+
+    const del = await reqJson(ctx, '/api/data', { method: 'DELETE' });
+    assert.equal(del.status, 200);
+    assert.equal(del.body.deleted, true);
+
+    const after = await reqJson(ctx, '/api/dashboard');
+    assert.equal(after.body.stats.customers, 0);
+    assert.equal(after.body.stats.vehicles, 0);
+    assert.equal(after.body.stats.maintenance_records, 0);
+
+    const settings = await reqJson(ctx, '/api/settings');
+    assert.equal(settings.body.settings.reminder_days_before, '7');
+    assert.ok(settings.body.settings.workshop_name.length > 0);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('standalone engine saves locally and clears all data after deletion request', async () => {
+  const mem = new Map();
+  const storage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, v),
+  };
+  const engine = createEngine({ storage, seed: true, todayStr: '2026-12-06' });
+
+  const before = await engine.handleRequest('/api/dashboard');
+  assert.ok(before.stats.customers > 0);
+  assert.ok(mem.get('car_maintenance_standalone_v1'));
+
+  const del = await engine.handleRequest('/api/data', { method: 'DELETE' });
+  assert.equal(del.deleted, true);
+
+  const after = await engine.handleRequest('/api/dashboard');
+  assert.equal(after.stats.customers, 0);
+  assert.equal(after.stats.vehicles, 0);
+  assert.equal(after.stats.maintenance_records, 0);
+
+  const settings = await engine.handleRequest('/api/settings');
+  assert.ok(settings.settings.workshop_name.length > 0);
+});
+
+test('standalone engine sends WhatsApp reminders with an injected native fetch', async () => {
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, text: async () => '{"messages":[{"id":"wamid.local"}]}' };
+  };
+  const mem = new Map();
+  const engine = createEngine({
+    storage: {
+      getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+      setItem: (k, v) => mem.set(k, v),
+    },
+    seed: false,
+    todayStr: '2026-12-06',
+    fetchImpl: mockFetch,
+  });
+
+  await engine.handleRequest('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({
+      delivery_mode: 'whatsapp_cloud',
+      whatsapp_cloud_phone_number_id: '99887766',
+      whatsapp_cloud_access_token: 'EAAG-local',
+      whatsapp_cloud_template_name: '',
+    }),
+  });
+  const c = await engine.handleRequest('/api/customers', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'ريم القحطاني', phone: '0554445566' }),
+  });
+  await engine.handleRequest('/api/vehicles', {
+    method: 'POST',
+    body: JSON.stringify({
+      customer_id: c.customer.id,
+      make: 'نيسان',
+      model: 'صني',
+      plate_number: 'ر ي م 7788',
+      next_maintenance_date: '2026-12-10',
+    }),
+  });
+
+  const batch = await engine.runDueRemindersBatch({ triggerType: 'auto' });
+  assert.equal(batch.sent, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.type, 'text');
+  assert.equal(calls[0].body.to, '966554445566');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer EAAG-local');
+
+  const dash = await engine.handleRequest('/api/dashboard');
   assert.equal(dash.stats.reminders_sent, 1);
 });

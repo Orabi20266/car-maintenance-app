@@ -69,11 +69,66 @@ const IS_STANDALONE =
   window.location.hostname === 'appassets.androidplatform.net' ||
   new URLSearchParams(window.location.search).get('standalone') === '1';
 
+function nativePostJson(url, headers, body) {
+  return new Promise((resolve, reject) => {
+    const callbackId = `__nativeHttpCb_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    window.__nativeHttpResult =
+      window.__nativeHttpResult ||
+      ((id, payload) => {
+        const fn = window[id];
+        if (typeof fn === 'function') {
+          delete window[id];
+          fn(payload);
+        }
+      });
+    window[callbackId] = (payload) => {
+      delete window[callbackId];
+      try {
+        const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+        if (!data) {
+          reject(new Error('استجابة غير صالحة من الشبكة'));
+          return;
+        }
+        if (data.error && !data.status) {
+          reject(new Error(data.error));
+          return;
+        }
+        resolve({
+          ok: Boolean(data.ok),
+          status: Number(data.status) || 0,
+          text: async () => data.body || '',
+          json: async () => JSON.parse(data.body || '{}'),
+        });
+      } catch (err) {
+        reject(err);
+      }
+    };
+    try {
+      window.AndroidBridge.httpPost(
+        url,
+        JSON.stringify(headers || {}),
+        body === undefined || body === null ? '' : body,
+        callbackId
+      );
+    } catch (err) {
+      delete window[callbackId];
+      reject(err);
+    }
+  });
+}
+
+const nativeFetchImpl =
+  window.AndroidBridge && typeof window.AndroidBridge.httpPost === 'function'
+    ? (url, init = {}) =>
+        nativePostJson(url, init.headers || {}, init.body === undefined ? '' : init.body)
+    : null;
+
 const localEngine =
   IS_STANDALONE && window.LocalMaintenanceEngine
     ? window.LocalMaintenanceEngine.createEngine({
         storage: window.localStorage,
         seed: true,
+        fetchImpl: nativeFetchImpl,
         notifyFn: (title, body) => {
           if (window.AndroidBridge && typeof window.AndroidBridge.showReminderNotification === 'function') {
             window.AndroidBridge.showReminderNotification(title, body);
@@ -605,15 +660,59 @@ async function loadSettings() {
   document.getElementById('setWebhookSecret').value = settings.webhook_secret || '';
   document.getElementById('setResendKey').value = settings.resend_api_key || '';
   document.getElementById('setResendFrom').value = settings.resend_from_email || '';
+  document.getElementById('setWaCloudPhoneId').value =
+    settings.whatsapp_cloud_phone_number_id || '';
+  document.getElementById('setWaCloudToken').value = settings.whatsapp_cloud_access_token || '';
+  document.getElementById('setWaCloudTemplate').value =
+    settings.whatsapp_cloud_template_name || '';
+  document.getElementById('setWaCloudLang').value = settings.whatsapp_cloud_template_lang || 'ar';
+  document.getElementById('setWaCloudVersion').value =
+    settings.whatsapp_cloud_api_version || 'v21.0';
+  document.getElementById('setWaCloudParams').value =
+    settings.whatsapp_cloud_template_params || '';
+  document.getElementById('setWaGatewayProvider').value =
+    settings.whatsapp_gateway_provider || 'ultramsg';
+  document.getElementById('setWaGatewayInstance').value =
+    settings.whatsapp_gateway_instance || '';
+  document.getElementById('setWaGatewayToken').value = settings.whatsapp_gateway_token || '';
+  document.getElementById('setWaGatewayUrl').value = settings.whatsapp_gateway_url || '';
   document.getElementById('setTemplate').value = settings.message_template || '';
   toggleConditionalSettings();
+  updateDataStats();
 }
 
 function toggleConditionalSettings() {
   const mode = document.getElementById('setDeliveryMode').value;
   document.querySelectorAll('.conditional-field').forEach((el) => {
-    el.classList.toggle('hidden', el.dataset.mode !== mode);
+    const modes = String(el.dataset.mode || '').split(/\s+/).filter(Boolean);
+    el.classList.toggle('hidden', !modes.includes(mode));
   });
+}
+
+async function updateDataStats() {
+  const statsEl = document.getElementById('dataStats');
+  const badgeEl = document.getElementById('dataStorageBadge');
+  if (!statsEl) return;
+  if (badgeEl) {
+    badgeEl.textContent = localEngine ? 'محفوظة على هذا الجهاز' : 'قاعدة بيانات الخادم';
+    badgeEl.classList.remove('badge-success', 'badge-warning');
+    badgeEl.classList.add(localEngine ? 'badge-success' : 'badge-warning');
+  }
+  try {
+    const dash = await api('/api/dashboard');
+    const values = [
+      dash.stats.customers,
+      dash.stats.vehicles,
+      dash.stats.maintenance_records,
+      dash.stats.reminders_sent,
+    ];
+    const cards = statsEl.querySelectorAll('.data-stat strong');
+    cards.forEach((el, i) => {
+      el.textContent = String(values[i] ?? 0);
+    });
+  } catch {
+    // ignore stats errors
+  }
 }
 
 // Modals & Forms
@@ -1032,6 +1131,100 @@ async function runBatchReminders(includeOverdue = false) {
   }
 }
 
+function openClearAllDataModal() {
+  openModal(
+    'تحذير: حذف جميع البيانات نهائياً',
+    `<div class="warning-box">
+      <strong>تنبيه هام قبل الحذف</strong>
+      <p>سيتم حذف جميع بيانات الزبائن والمركبات وسجلات الصيانة وسجل التذكيرات من هذا الجهاز نهائياً.</p>
+      <p>لا يمكن التراجع عن هذه العملية مطلقاً. يُفضّل حفظ نسخة احتياطية أولاً من زر «حفظ نسخة احتياطية على الجهاز».</p>
+      <p>تبقى إعدادات المركز وقنوات الإرسال كما هي.</p>
+    </div>
+    <div class="form-group">
+      <label>للمتابعة اكتب كلمة <strong>حذف</strong> في الحقل التالي:</label>
+      <input type="text" id="clearAllConfirmInput" autocomplete="off" placeholder="حذف" />
+    </div>
+    <div class="form-actions">
+      <button type="button" class="btn btn-outline" onclick="closeModal()">إلغاء</button>
+      <button type="button" class="btn btn-danger" id="clearAllConfirmBtn" disabled>حذف نهائي</button>
+    </div>`
+  );
+
+  const input = document.getElementById('clearAllConfirmInput');
+  const confirmBtn = document.getElementById('clearAllConfirmBtn');
+  input.focus();
+  input.addEventListener('input', () => {
+    confirmBtn.disabled = input.value.trim() !== 'حذف';
+  });
+  confirmBtn.addEventListener('click', async () => {
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'جارٍ الحذف...';
+    try {
+      await api('/api/data', { method: 'DELETE' });
+      closeModal();
+      showToast('تم حذف جميع البيانات نهائياً', 'success');
+      await refreshGlobalIndicators();
+      await loadSettings();
+      await loadDashboard();
+    } catch (err) {
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = 'حذف نهائي';
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+function openWhatsAppTestModal() {
+  const defaultPhone = state.settings.workshop_phone || '';
+  openModal(
+    'إرسال رسالة واتساب تجريبية',
+    `<p class="hint" style="margin-bottom:12px;">
+      احفظ الإعدادات أولاً، ثم أدخل رقم واتساب بالصيغة الدولية (مثال: 966501234567)
+      لاختبار الربط. سيتم إرسال رسالة تجريبية واحدة فقط.
+    </p>
+    <div class="form-group">
+      <label>رقم واتساب للاختبار</label>
+      <input type="text" id="waTestPhone" dir="ltr" placeholder="966501234567" value="${escapeHtml(defaultPhone)}" />
+    </div>
+    <div id="waTestResult" class="test-result"></div>
+    <div class="form-actions">
+      <button type="button" class="btn btn-outline" onclick="closeModal()">إغلاق</button>
+      <button type="button" class="btn btn-primary" id="waTestSendBtn">إرسال التجربة</button>
+    </div>`
+  );
+
+  const sendBtn = document.getElementById('waTestSendBtn');
+  sendBtn.addEventListener('click', async () => {
+    const to = document.getElementById('waTestPhone').value.trim();
+    const resultEl = document.getElementById('waTestResult');
+    if (!to) {
+      showToast('أدخل رقم واتساب للاختبار', 'error');
+      return;
+    }
+    sendBtn.disabled = true;
+    sendBtn.textContent = 'جارٍ الإرسال...';
+    resultEl.className = 'test-result';
+    resultEl.textContent = 'يتم الاتصال بخدمة واتساب...';
+    try {
+      const res = await api('/api/whatsapp/test', {
+        method: 'POST',
+        body: JSON.stringify({ to }),
+      });
+      if (!res.ok) throw new Error(res.error || 'فشل إرسال الرسالة التجريبية');
+      resultEl.className = 'test-result ok';
+      resultEl.textContent = `تم إرسال الرسالة التجريبية بنجاح إلى ${res.recipient || to}.`;
+      showToast('تم إرسال رسالة واتساب التجريبية', 'success');
+    } catch (err) {
+      resultEl.className = 'test-result fail';
+      resultEl.textContent = err.message || 'تعذر إرسال الرسالة التجريبية';
+      showToast(err.message || 'تعذر إرسال الرسالة', 'error');
+    } finally {
+      sendBtn.disabled = false;
+      sendBtn.textContent = 'إرسال التجربة';
+    }
+  });
+}
+
 // Event Listeners
 document.addEventListener('DOMContentLoaded', async () => {
   document.querySelectorAll('.nav-item, .mobile-nav-item').forEach((btn) => {
@@ -1116,46 +1309,75 @@ document.addEventListener('DOMContentLoaded', async () => {
       : 'متصل بقاعدة بيانات الخادم (يمكنك تصدير نسخة احتياطية لنقلها للهاتف)';
   }
 
-  document.getElementById('btnExportBackup')?.addEventListener('click', async () => {
+  async function collectBackupJson() {
+    if (localEngine) return localEngine.exportBackup();
+    const [cust, veh, maint, rem, set] = await Promise.all([
+      api('/api/customers'),
+      api('/api/vehicles'),
+      api('/api/maintenance'),
+      api('/api/reminders'),
+      api('/api/settings'),
+    ]);
+    return JSON.stringify(
+      {
+        customers: cust.customers.map(({ vehicles, ...c }) => c),
+        vehicles: veh.vehicles,
+        maintenance_records: maint.records,
+        reminders_log: rem.logs,
+        settings: set.settings,
+      },
+      null,
+      2
+    );
+  }
+
+  async function performBackup(action) {
     try {
-      let jsonStr;
-      if (localEngine) {
-        jsonStr = localEngine.exportBackup();
-      } else {
-        const [cust, veh, maint, rem, set] = await Promise.all([
-          api('/api/customers'),
-          api('/api/vehicles'),
-          api('/api/maintenance'),
-          api('/api/reminders'),
-          api('/api/settings'),
-        ]);
-        jsonStr = JSON.stringify(
-          {
-            customers: cust.customers.map(({ vehicles, ...c }) => c),
-            vehicles: veh.vehicles,
-            maintenance_records: maint.records,
-            reminders_log: rem.logs,
-            settings: set.settings,
-          },
-          null,
-          2
-        );
+      const jsonStr = await collectBackupJson();
+      const fileName = `car-maintenance-backup-${todayISO()}.json`;
+
+      if (
+        action === 'save' &&
+        window.AndroidBridge &&
+        typeof window.AndroidBridge.saveBackupJson === 'function'
+      ) {
+        const message = window.AndroidBridge.saveBackupJson(fileName, jsonStr);
+        const failed = /تعذر|فشل|خطأ/.test(String(message || ''));
+        showToast(message || 'تم حفظ النسخة الاحتياطية على الجهاز', failed ? 'error' : 'success');
+        return;
       }
+
       if (window.AndroidBridge && typeof window.AndroidBridge.shareBackupJson === 'function') {
         window.AndroidBridge.shareBackupJson(jsonStr);
         return;
       }
+
+      if (action === 'share' && navigator.share && window.File) {
+        const file = new File([jsonStr], fileName, { type: 'application/json' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: 'نسخة احتياطية - صيانة السيارات' });
+          return;
+        }
+      }
+
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `car-maintenance-backup-${todayISO()}.json`;
+      a.download = fileName;
       a.click();
       URL.revokeObjectURL(a.href);
       showToast('تم تنزيل ملف النسخة الاحتياطية', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     }
-  });
+  }
+
+  document
+    .getElementById('btnExportBackup')
+    ?.addEventListener('click', () => performBackup('save'));
+  document
+    .getElementById('btnShareBackup')
+    ?.addEventListener('click', () => performBackup('share'));
 
   document.getElementById('inputImportBackup')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -1166,7 +1388,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         localEngine.importBackup(text);
         showToast('تم استيراد النسخة الاحتياطية بنجاح', 'success');
         await refreshGlobalIndicators();
-        switchView('dashboard');
+        if (state.view === 'settings') await loadSettings();
+        else await loadDashboard();
       } else {
         showToast('استيراد النسخة متاح في وضع التطبيق المستقل على الهاتف', 'info');
       }
@@ -1176,6 +1399,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       e.target.value = '';
     }
   });
+
+  document
+    .getElementById('btnClearAllData')
+    ?.addEventListener('click', () => openClearAllDataModal());
+  document
+    .getElementById('btnTestWhatsApp')
+    ?.addEventListener('click', () => openWhatsAppTestModal());
 
   // Global action delegation
   document.body.addEventListener('click', async (e) => {
@@ -1271,7 +1501,25 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   if (localEngine) {
-    localEngine.runDueRemindersBatch({ triggerType: 'auto' });
+    const runAutoCheck = async () => {
+      try {
+        const res = await localEngine.runDueRemindersBatch({ triggerType: 'auto' });
+        if (res && res.sent > 0) {
+          await refreshGlobalIndicators();
+          if (state.view === 'reminders') loadReminders();
+          if (state.view === 'dashboard') loadDashboard();
+        }
+      } catch (err) {
+        console.error('Auto reminder check failed:', err);
+      }
+    };
+
+    await runAutoCheck();
+    // Re-check hourly while the app is open, and whenever it returns to the foreground.
+    setInterval(runAutoCheck, 60 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') runAutoCheck();
+    });
   }
   await refreshGlobalIndicators();
   await loadDashboard();

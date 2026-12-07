@@ -4,6 +4,7 @@ const {
   listUpcomingAndDueVehicles,
   sendVehicleReminder,
   runDueRemindersBatch,
+  sendWhatsAppTestMessage,
 } = require('./reminderService');
 
 function sendJson(res, statusCode, payload) {
@@ -644,7 +645,39 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
       return sendJson(res, result.ok ? 200 : 502, result);
     }
 
-    // 6. Settings
+    // 6. Data management: permanently delete all operational data (settings are kept)
+    if (method === 'DELETE' && pathname === '/api/data') {
+      db.exec('BEGIN');
+      try {
+        db.exec(
+          'DELETE FROM reminders_log; DELETE FROM maintenance_records; DELETE FROM vehicles; DELETE FROM customers;'
+        );
+        db.exec(
+          "DELETE FROM sqlite_sequence WHERE name IN ('customers','vehicles','maintenance_records','reminders_log')"
+        );
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return sendJson(res, 200, {
+        deleted: true,
+        message: 'تم حذف جميع بيانات الزبائن والمركبات والسجلات نهائياً',
+      });
+    }
+
+    // 7. WhatsApp connection test
+    if (method === 'POST' && pathname === '/api/whatsapp/test') {
+      const body = await readJsonBody(req);
+      const result = await sendWhatsAppTestMessage(db, {
+        to: body.to,
+        fetchImpl,
+        todayStr: effectiveToday,
+      });
+      return sendJson(res, result.ok ? 200 : 502, result);
+    }
+
+    // 8. Settings
     if (method === 'GET' && pathname === '/api/settings') {
       return sendJson(res, 200, { settings: getSettingsMap(db) });
     }
@@ -661,6 +694,16 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
         'webhook_secret',
         'resend_api_key',
         'resend_from_email',
+        'whatsapp_cloud_phone_number_id',
+        'whatsapp_cloud_access_token',
+        'whatsapp_cloud_template_name',
+        'whatsapp_cloud_template_lang',
+        'whatsapp_cloud_api_version',
+        'whatsapp_cloud_template_params',
+        'whatsapp_gateway_provider',
+        'whatsapp_gateway_instance',
+        'whatsapp_gateway_token',
+        'whatsapp_gateway_url',
         'message_template',
       ];
       const upsert = db.prepare(`
@@ -681,8 +724,23 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
         if (key === 'auto_reminder_enabled') {
           val = val === 'true' || val === '1' ? 'true' : 'false';
         }
-        if (key === 'delivery_mode' && !['simulation', 'webhook', 'resend_email'].includes(val)) {
+        if (
+          key === 'delivery_mode' &&
+          ![
+            'simulation',
+            'webhook',
+            'resend_email',
+            'whatsapp_cloud',
+            'whatsapp_gateway',
+          ].includes(val)
+        ) {
           return sendJson(res, 400, { error: 'طريقة الإرسال غير صالحة' });
+        }
+        if (
+          key === 'whatsapp_gateway_provider' &&
+          !['ultramsg', 'greenapi', 'whapi', 'generic'].includes(val)
+        ) {
+          return sendJson(res, 400, { error: 'مزود بوابة الواتساب غير مدعوم' });
         }
         upsert.run(key, val);
       }

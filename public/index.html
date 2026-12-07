@@ -231,7 +231,9 @@
                 <label for="setDeliveryMode">قناة / وضع إرسال التذكيرات التلقائي</label>
                 <select id="setDeliveryMode" name="delivery_mode">
                   <option value="simulation">وضع المحاكاة والسجل المحلي + روابط واتساب جاهزة (لا يتطلب مفاتيح API)</option>
-                  <option value="webhook">بوابة Webhook خارجية (WhatsApp API / Twilio / UltraMsg / n8n / Make)</option>
+                  <option value="whatsapp_cloud">واتساب تلقائي — WhatsApp Cloud API الرسمي (Meta)</option>
+                  <option value="whatsapp_gateway">واتساب تلقائي — بوابة خارجية (UltraMsg / Green API / Whapi)</option>
+                  <option value="webhook">بوابة Webhook خارجية (n8n / Make / خدمة مخصصة)</option>
                   <option value="resend_email">البريد الإلكتروني عبر Resend API</option>
                 </select>
               </div>
@@ -256,6 +258,73 @@
                 <input type="email" id="setResendFrom" name="resend_from_email" dir="ltr" placeholder="reminders@workshop.com" />
               </div>
 
+              <div class="form-group conditional-field" data-mode="whatsapp_cloud">
+                <label for="setWaCloudPhoneId">WhatsApp Phone Number ID</label>
+                <input type="text" id="setWaCloudPhoneId" name="whatsapp_cloud_phone_number_id" dir="ltr" placeholder="123456789012345" />
+              </div>
+
+              <div class="form-group conditional-field" data-mode="whatsapp_cloud">
+                <label for="setWaCloudToken">Access Token</label>
+                <input type="password" id="setWaCloudToken" name="whatsapp_cloud_access_token" dir="ltr" placeholder="EAAG..." autocomplete="off" />
+              </div>
+
+              <div class="form-group conditional-field" data-mode="whatsapp_cloud">
+                <label for="setWaCloudTemplate">اسم قالب الرسالة المعتمد (اختياري)</label>
+                <input type="text" id="setWaCloudTemplate" name="whatsapp_cloud_template_name" dir="ltr" placeholder="maintenance_reminder" />
+                <small class="hint">إن تركته فارغاً تُرسل رسالة نصية عادية، وتعمل فقط خلال 24 ساعة من آخر رسالة للعميل.</small>
+              </div>
+
+              <div class="form-group conditional-field" data-mode="whatsapp_cloud">
+                <label for="setWaCloudLang">لغة القالب</label>
+                <input type="text" id="setWaCloudLang" name="whatsapp_cloud_template_lang" dir="ltr" placeholder="ar" />
+              </div>
+
+              <div class="form-group conditional-field" data-mode="whatsapp_cloud">
+                <label for="setWaCloudVersion">إصدار Graph API</label>
+                <input type="text" id="setWaCloudVersion" name="whatsapp_cloud_api_version" dir="ltr" placeholder="v21.0" />
+              </div>
+
+              <div class="form-group full-width conditional-field" data-mode="whatsapp_cloud">
+                <label for="setWaCloudParams">قيم متغيرات القالب (سطر لكل متغير بالترتيب)</label>
+                <textarea id="setWaCloudParams" name="whatsapp_cloud_template_params" rows="4" dir="ltr"></textarea>
+                <small class="hint">
+                  كل سطر يقابل <code>{{1}}</code> و<code>{{2}}</code> ... في القالب المعتمد.
+                  المتغيرات المتاحة: <code>{customer_name}</code>، <code>{car_info}</code>،
+                  <code>{plate_number}</code>، <code>{next_date}</code>، <code>{days_left_label}</code>.
+                </small>
+              </div>
+
+              <div class="form-group conditional-field" data-mode="whatsapp_gateway">
+                <label for="setWaGatewayProvider">مزود بوابة الواتساب</label>
+                <select id="setWaGatewayProvider" name="whatsapp_gateway_provider">
+                  <option value="ultramsg">UltraMsg</option>
+                  <option value="greenapi">Green API</option>
+                  <option value="whapi">Whapi.Cloud</option>
+                  <option value="generic">بوابة مخصصة (Generic)</option>
+                </select>
+              </div>
+
+              <div class="form-group conditional-field" data-mode="whatsapp_gateway">
+                <label for="setWaGatewayInstance">Instance ID</label>
+                <input type="text" id="setWaGatewayInstance" name="whatsapp_gateway_instance" dir="ltr" placeholder="instance12345" />
+                <small class="hint">مطلوب لـ UltraMsg وGreen API</small>
+              </div>
+
+              <div class="form-group conditional-field" data-mode="whatsapp_gateway">
+                <label for="setWaGatewayToken">Token / API Key</label>
+                <input type="password" id="setWaGatewayToken" name="whatsapp_gateway_token" dir="ltr" autocomplete="off" />
+              </div>
+
+              <div class="form-group conditional-field" data-mode="whatsapp_gateway">
+                <label for="setWaGatewayUrl">رابط البوابة (للبوابة المخصصة فقط)</label>
+                <input type="url" id="setWaGatewayUrl" name="whatsapp_gateway_url" dir="ltr" placeholder="https://your-gateway.example.com/send" />
+              </div>
+
+              <div class="form-group full-width conditional-field" data-mode="whatsapp_cloud whatsapp_gateway">
+                <button type="button" class="btn btn-outline" id="btnTestWhatsApp">إرسال رسالة واتساب تجريبية</button>
+                <small class="hint">احفظ الإعدادات أولاً، ثم اختبر الإرسال على رقم واتساب للتأكد من الربط.</small>
+              </div>
+
               <div class="form-group full-width">
                 <label for="setTemplate">قالب رسالة التذكير</label>
                 <textarea id="setTemplate" name="message_template" rows="4"></textarea>
@@ -272,16 +341,42 @@
           <div class="card" style="margin-top: 16px;" id="backupCard">
             <div class="card-header">
               <div>
-                <h2>النسخ الاحتياطي ونقل البيانات</h2>
+                <h2>حفظ البيانات على الجهاز</h2>
                 <p class="muted" id="storageModeNote">حفظ نسخة من سجلات الزبائن والصيانة أو استعادتها</p>
               </div>
+              <span class="badge" id="dataStorageBadge">—</span>
             </div>
-            <div class="card-body" style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-outline" id="btnExportBackup">تصدير نسخة احتياطية (JSON)</button>
-              <label class="btn btn-outline" style="cursor:pointer;">
-                استيراد نسخة احتياطية
-                <input type="file" id="inputImportBackup" accept=".json,application/json" class="hidden" />
-              </label>
+            <div class="card-body">
+              <div class="data-stats" id="dataStats">
+                <div class="data-stat"><span>الزبائن</span><strong>0</strong></div>
+                <div class="data-stat"><span>المركبات</span><strong>0</strong></div>
+                <div class="data-stat"><span>سجلات الصيانة</span><strong>0</strong></div>
+                <div class="data-stat"><span>التذكيرات المسجلة</span><strong>0</strong></div>
+              </div>
+
+              <div class="backup-actions">
+                <button type="button" class="btn btn-primary" id="btnExportBackup">حفظ نسخة احتياطية على الجهاز</button>
+                <button type="button" class="btn btn-outline" id="btnShareBackup">مشاركة النسخة</button>
+                <label class="btn btn-outline" style="cursor:pointer;margin:0;">
+                  استيراد نسخة احتياطية
+                  <input type="file" id="inputImportBackup" accept=".json,application/json" class="hidden" />
+                </label>
+              </div>
+              <p class="hint" style="margin-top:10px;">
+                تُحفظ البيانات محلياً داخل هذا الجهاز وتظل متاحة بعد إغلاق التطبيق. يمكنك تعديل أي زبون أو
+                مركبة أو سجل صيانة من صفحاته، أو حذفها بشكل منفرد.
+              </p>
+
+              <div class="danger-zone">
+                <div>
+                  <h3>حذف نهائي</h3>
+                  <p class="muted">
+                    حذف جميع بيانات الزبائن والمركبات وسجلات الصيانة وسجل التذكيرات من هذا الجهاز نهائياً.
+                    لا يمكن التراجع، ويُفضّل حفظ نسخة احتياطية أولاً.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-danger" id="btnClearAllData">حذف جميع البيانات نهائياً</button>
+              </div>
             </div>
           </div>
         </section>
@@ -346,6 +441,7 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
+  <script src="whatsapp.js"></script>
   <script src="localEngine.js"></script>
   <script src="app.js"></script>
 </body>

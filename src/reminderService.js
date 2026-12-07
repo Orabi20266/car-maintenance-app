@@ -1,4 +1,5 @@
 const { formatLocalDate, addDaysToDateStr, diffDays } = require('./db');
+const WhatsAppDelivery = require('../public/whatsapp');
 
 function getSettingsMap(db) {
   const rows = db.prepare('SELECT key, value FROM settings').all();
@@ -124,6 +125,16 @@ async function deliverMessage({ settings, item, message, channel, fetchImpl = fe
   const mode = settings.delivery_mode || 'simulation';
   const recipient =
     channel === 'email' ? item.customer_email || item.customer_phone : item.customer_phone;
+
+  if (mode === 'whatsapp_cloud' || mode === 'whatsapp_gateway') {
+    return WhatsAppDelivery.sendWhatsApp({
+      settings,
+      item,
+      message,
+      phone: item.customer_phone,
+      fetchImpl,
+    });
+  }
 
   if (mode === 'webhook') {
     if (!settings.webhook_url) {
@@ -370,6 +381,39 @@ async function runDueRemindersBatch(
   };
 }
 
+async function sendWhatsAppTestMessage(
+  db,
+  { to, fetchImpl = fetch, todayStr = formatLocalDate(new Date()) } = {}
+) {
+  const settings = getSettingsMap(db);
+  if (!['whatsapp_cloud', 'whatsapp_gateway'].includes(settings.delivery_mode)) {
+    return {
+      ok: false,
+      status: 'failed',
+      channel: 'whatsapp',
+      recipient: String(to || '').trim(),
+      error: 'اختر وضع إرسال واتساب التلقائي أولاً من إعدادات قناة الإرسال',
+    };
+  }
+
+  const phone = String(to || settings.workshop_phone || '').trim();
+  const sampleItem = {
+    customer_name: 'عميل تجريبي',
+    customer_phone: phone,
+    customer_email: '',
+    make: 'تويوتا',
+    model: 'كامري',
+    year: 2024,
+    plate_number: 'أ ب ج 1234',
+    next_maintenance_date: addDaysToDateStr(todayStr, 7),
+    next_maintenance_type: 'صيانة دورية',
+    days_left: 7,
+    days_left_label: formatDaysLeftArabic(7),
+  };
+  const message = renderReminderMessage(settings.message_template, sampleItem, settings, todayStr);
+  return WhatsAppDelivery.sendWhatsApp({ settings, item: sampleItem, message, phone, fetchImpl });
+}
+
 module.exports = {
   getSettingsMap,
   formatDaysLeftArabic,
@@ -379,4 +423,5 @@ module.exports = {
   listUpcomingAndDueVehicles,
   sendVehicleReminder,
   runDueRemindersBatch,
+  sendWhatsAppTestMessage,
 };

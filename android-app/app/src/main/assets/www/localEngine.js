@@ -7,6 +7,13 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const STORAGE_KEY = 'car_maintenance_standalone_v1';
 
+  const WhatsAppDeliveryApi =
+    typeof require === 'function'
+      ? require('./whatsapp.js')
+      : typeof globalThis !== 'undefined'
+        ? globalThis.WhatsAppDelivery
+        : null;
+
   const DEFAULT_SETTINGS = {
     workshop_name: 'مركز الصيانة المتكامل للسيارات',
     workshop_phone: '0500000000',
@@ -17,6 +24,17 @@
     webhook_secret: '',
     resend_api_key: '',
     resend_from_email: '',
+    whatsapp_cloud_phone_number_id: '',
+    whatsapp_cloud_access_token: '',
+    whatsapp_cloud_template_name: '',
+    whatsapp_cloud_template_lang: 'ar',
+    whatsapp_cloud_api_version: 'v21.0',
+    whatsapp_cloud_template_params:
+      '{customer_name}\n{car_info} - {plate_number}\n{next_date}\n{days_left_label}',
+    whatsapp_gateway_provider: 'ultramsg',
+    whatsapp_gateway_instance: '',
+    whatsapp_gateway_token: '',
+    whatsapp_gateway_url: '',
     message_template:
       'مرحباً {customer_name}، نذكركم من {workshop_name} بأن موعد الصيانة الدورية القادمة لسيارتكم ({car_info} - لوحة: {plate_number}) سيكون بتاريخ {next_date} (متبقي {days_left_label}). يسعدنا تواصلكم لتأكيد الموعد على الرقم: {workshop_phone}',
   };
@@ -261,7 +279,13 @@
     };
   }
 
-  function createEngine({ storage = null, seed = true, todayStr = null, notifyFn = null } = {}) {
+  function createEngine({
+    storage = null,
+    seed = true,
+    todayStr = null,
+    notifyFn = null,
+    fetchImpl = null,
+  } = {}) {
     const getToday = () => todayStr || formatLocalDate(new Date());
 
     function loadStore() {
@@ -376,8 +400,53 @@
         .sort((a, b) => a.next_maintenance_date.localeCompare(b.next_maintenance_date) || a.id - b.id);
     }
 
-    function sendVehicleReminder(vehicleId, { triggerType = 'manual', channelOverride = null } = {}) {
-      const effectiveToday = getToday();
+    async function deliverReminder(item, message, channel) {
+      const mode = db.settings.delivery_mode || 'simulation';
+      if (mode === 'whatsapp_cloud' || mode === 'whatsapp_gateway') {
+        if (!WhatsAppDeliveryApi) {
+          return {
+            ok: false,
+            status: 'failed',
+            channel: 'whatsapp',
+            recipient: item.customer_phone || '',
+            error: 'وحدة إرسال واتساب غير محملة في التطبيق',
+          };
+        }
+        return WhatsAppDeliveryApi.sendWhatsApp({
+          settings: db.settings,
+          item,
+          message,
+          phone: item.customer_phone,
+          fetchImpl,
+        });
+      }
+
+      if (mode === 'webhook' || mode === 'resend_email') {
+        return {
+          ok: false,
+          status: 'failed',
+          channel,
+          recipient:
+            channel === 'email' ? item.customer_email || item.customer_phone : item.customer_phone,
+          error:
+            'وضع Webhook والبريد الإلكتروني يعمل عبر خادم التطبيق فقط. اختر وضع واتساب التلقائي لإرسال التذكيرات من الهاتف.',
+        };
+      }
+
+      return {
+        ok: true,
+        status: 'simulated',
+        channel,
+        recipient:
+          channel === 'email' ? item.customer_email || item.customer_phone : item.customer_phone,
+        error: '',
+      };
+    }
+
+    async function sendVehicleReminder(
+      vehicleId,
+      { triggerType = 'manual', channelOverride = null } = {}
+    ) {
       const item = listUpcomingAndDue().find((v) => v.id === Number(vehicleId));
       if (!item) {
         const err = new Error('المركبة غير موجودة أو لا تملك موعد صيانة قادم محدد');
@@ -387,31 +456,30 @@
 
       const channel = channelOverride || item.preferred_channel || 'whatsapp';
       const message = item.message_preview;
-      const recipient =
-        channel === 'email' ? item.customer_email || item.customer_phone : item.customer_phone;
+      const delivery = await deliverReminder(item, message, channel);
 
       const logEntry = {
         id: nextId('reminders_log'),
         vehicle_id: item.id,
         customer_id: item.customer_id,
         scheduled_maintenance_date: item.next_maintenance_date,
-        channel,
-        recipient,
+        channel: delivery.channel || channel,
+        recipient: delivery.recipient,
         message,
-        status: 'simulated',
+        status: delivery.status,
         trigger_type: triggerType,
-        error_message: '',
+        error_message: delivery.error || '',
         sent_at: formatLocalDateTime(new Date()),
       };
       db.reminders_log.unshift(logEntry);
 
       const rawVeh = db.vehicles.find((v) => v.id === item.id);
-      if (rawVeh) {
+      if (rawVeh && delivery.ok) {
         rawVeh.reminder_sent_for_date = item.next_maintenance_date;
       }
       saveStore();
 
-      if (typeof notifyFn === 'function') {
+      if (delivery.ok && typeof notifyFn === 'function') {
         notifyFn(
           `تذكير صيانة: ${item.customer_name}`,
           `${item.make} ${item.model} (${item.plate_number}) — الموعد: ${item.next_maintenance_date}`
@@ -420,17 +488,17 @@
 
       return {
         log_id: logEntry.id,
-        ok: true,
-        status: 'simulated',
-        channel,
-        recipient,
+        ok: delivery.ok,
+        status: delivery.status,
+        channel: delivery.channel || channel,
+        recipient: delivery.recipient,
         message,
-        error: '',
+        error: delivery.error || '',
         whatsapp_url: item.whatsapp_url,
       };
     }
 
-    function runDueRemindersBatch({ triggerType = 'auto', includeOverdue = false } = {}) {
+    async function runDueRemindersBatch({ triggerType = 'auto', includeOverdue = false } = {}) {
       if (triggerType === 'auto' && db.settings.auto_reminder_enabled === 'false') {
         return { checked: 0, due_count: 0, sent: 0, failed: 0, skipped: true, results: [] };
       }
@@ -445,9 +513,11 @@
 
       const results = [];
       let sent = 0;
+      let failed = 0;
       for (const t of targets) {
-        const res = sendVehicleReminder(t.id, { triggerType });
-        sent += 1;
+        const res = await sendVehicleReminder(t.id, { triggerType });
+        if (res.ok) sent += 1;
+        else failed += 1;
         results.push({
           vehicle_id: t.id,
           customer_name: t.customer_name,
@@ -461,7 +531,7 @@
         checked: items.length,
         due_count: targets.length,
         sent,
-        failed: 0,
+        failed,
         skipped: false,
         results,
       };
@@ -837,6 +907,60 @@
         });
       }
 
+      if (method === 'POST' && pathname === '/api/whatsapp/test') {
+        const mode = db.settings.delivery_mode;
+        if (!['whatsapp_cloud', 'whatsapp_gateway'].includes(mode)) {
+          return {
+            ok: false,
+            status: 'failed',
+            channel: 'whatsapp',
+            recipient: String(body.to || '').trim(),
+            error: 'اختر وضع إرسال واتساب التلقائي أولاً من إعدادات قناة الإرسال',
+          };
+        }
+        const phone = String(body.to || db.settings.workshop_phone || '').trim();
+        const sampleItem = {
+          customer_name: 'عميل تجريبي',
+          customer_phone: phone,
+          customer_email: '',
+          make: 'تويوتا',
+          model: 'كامري',
+          year: 2024,
+          plate_number: 'أ ب ج 1234',
+          next_maintenance_date: addDaysToDateStr(effectiveToday, 7),
+          next_maintenance_type: 'صيانة دورية',
+          days_left: 7,
+          days_left_label: formatDaysLeftArabic(7),
+        };
+        const message = renderReminderMessage(
+          db.settings.message_template,
+          sampleItem,
+          db.settings,
+          effectiveToday
+        );
+        return WhatsAppDeliveryApi.sendWhatsApp({
+          settings: db.settings,
+          item: sampleItem,
+          message,
+          phone,
+          fetchImpl,
+        });
+      }
+
+      // Permanently delete all operational data (settings are kept)
+      if (method === 'DELETE' && pathname === '/api/data') {
+        db.customers = [];
+        db.vehicles = [];
+        db.maintenance_records = [];
+        db.reminders_log = [];
+        db.seq = { customers: 0, vehicles: 0, maintenance_records: 0, reminders_log: 0 };
+        saveStore();
+        return {
+          deleted: true,
+          message: 'تم حذف جميع بيانات الزبائن والمركبات والسجلات نهائياً',
+        };
+      }
+
       if (method === 'GET' && pathname === '/api/settings') {
         return { settings: { ...db.settings } };
       }
@@ -858,6 +982,16 @@
           'webhook_secret',
           'resend_api_key',
           'resend_from_email',
+          'whatsapp_cloud_phone_number_id',
+          'whatsapp_cloud_access_token',
+          'whatsapp_cloud_template_name',
+          'whatsapp_cloud_template_lang',
+          'whatsapp_cloud_api_version',
+          'whatsapp_cloud_template_params',
+          'whatsapp_gateway_provider',
+          'whatsapp_gateway_instance',
+          'whatsapp_gateway_token',
+          'whatsapp_gateway_url',
           'message_template',
         ]) {
           if (body[k] !== undefined) db.settings[k] = String(body[k]);
