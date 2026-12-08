@@ -210,6 +210,8 @@
             <div>
               <strong>آلية التذكير قبل أسبوع:</strong>
               يقوم النظام بحساب تاريخ التذكير تلقائياً قبل موعد الصيانة القادم بـ <span id="leadDaysText">7</span> أيام، ويرسل التذكير للزبائن المستحقين دون تكرار لنفس الموعد.
+              <br/>
+              <span class="muted">الطريقة المجانية: اختر «الوضع المجاني» في الإعدادات، ثم اضغط زر <strong>واتساب</strong> بجانب أي زبون لتفتح الرسالة جاهزة للإرسال بدون أي رسوم أو مفاتيح API.</span>
             </div>
             <div class="banner-actions">
               <label class="checkbox-inline">
@@ -274,7 +276,7 @@
               <div class="form-group full-width">
                 <label for="setDeliveryMode">قناة / وضع إرسال التذكيرات التلقائي</label>
                 <select id="setDeliveryMode" name="delivery_mode">
-                  <option value="simulation">وضع المحاكاة والسجل المحلي + روابط واتساب جاهزة (لا يتطلب مفاتيح API)</option>
+                  <option value="simulation">الوضع المجاني — تسجيل التذكيرات + روابط واتساب جاهزة (بدون مفاتيح API)</option>
                   <option value="whatsapp_cloud">واتساب تلقائي — WhatsApp Cloud API الرسمي (Meta)</option>
                   <option value="whatsapp_gateway">واتساب تلقائي — بوابة خارجية (UltraMsg / Green API / Whapi)</option>
                   <option value="webhook">بوابة Webhook خارجية (n8n / Make / خدمة مخصصة)</option>

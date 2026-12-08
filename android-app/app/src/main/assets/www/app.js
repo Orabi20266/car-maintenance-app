@@ -209,7 +209,7 @@ function formatMoney(value) {
   return `${num.toLocaleString('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
-  })} ر.س`;
+  })} شيكل`;
 }
 
 function paymentMethodLabel(method) {
@@ -441,7 +441,7 @@ async function loadDashboard() {
           </div>
         </div>
         <span class="badge ${r.status === 'failed' ? 'badge-danger' : 'badge-success'}">
-          ${r.status === 'sent' ? 'مرسل' : r.status === 'simulated' ? 'مسجل (محاكاة)' : 'فشل'}
+          ${r.status === 'sent' ? 'مرسل' : r.status === 'simulated' ? 'رابط جاهز (مجاني)' : 'فشل'}
         </span>
       </div>`
       )
@@ -544,7 +544,7 @@ async function loadMaintenance() {
           <th>المركبة واللوحة</th>
           <th>نوع الصيانة</th>
           <th>العداد</th>
-          <th>التكلفة</th>
+          <th>التكلفة (شيكل)</th>
           <th>الموعد القادم</th>
           <th>ملاحظات</th>
           <th>إجراء</th>
@@ -565,7 +565,7 @@ async function loadMaintenance() {
             <td data-label="المركبة">${escapeHtml(m.make)} ${escapeHtml(m.model)} <span class="muted">(${escapeHtml(m.plate_number)})</span></td>
             <td data-label="نوع الصيانة">${escapeHtml(m.service_type)}</td>
             <td data-label="العداد">${Number(m.mileage || 0).toLocaleString()} كم</td>
-            <td data-label="التكلفة">${Number(m.cost || 0).toFixed(0)}</td>
+            <td data-label="التكلفة">${formatMoney(m.cost || 0)}</td>
             <td data-label="الموعد القادم">
               <div>
                 ${m.next_maintenance_date ? `<strong>${formatDateBadge(m.next_maintenance_date)}</strong>` : '—'}
@@ -776,7 +776,7 @@ function renderRemindersTab() {
                 <td data-label="الحالة">
                   <div>
                     <span class="badge ${r.status === 'failed' ? 'badge-danger' : 'badge-success'}">
-                      ${r.status === 'sent' ? 'تم الإرسال' : r.status === 'simulated' ? 'محاكاة / مسجل' : 'فشل'}
+                      ${r.status === 'sent' ? 'تم الإرسال' : r.status === 'simulated' ? 'رابط جاهز (مجاني)' : 'فشل'}
                     </span>
                     ${r.error_message ? `<div class="muted" style="color:var(--danger)">${escapeHtml(r.error_message)}</div>` : ''}
                   </div>
@@ -1063,13 +1063,13 @@ async function openTransactionModal({
         <input type="date" name="due_date" value="${escapeHtml(tx.due_date || '')}" />
       </div>
       <div class="form-group">
-        <label>المبلغ الإجمالي (ر.س) *</label>
+        <label>المبلغ الإجمالي (شيكل) *</label>
         <input type="number" name="amount" step="0.01" min="0" required value="${escapeHtml(
           tx.amount ?? ''
         )}" />
       </div>
       <div class="form-group">
-        <label>المبلغ المدفوع (ر.س)</label>
+        <label>المبلغ المدفوع (شيكل)</label>
         <input type="number" name="paid_amount" step="0.01" min="0" value="${escapeHtml(
           tx.paid_amount ?? 0
         )}" />
@@ -1176,7 +1176,7 @@ function openPaymentModal(transactionId) {
         </div>
       </div>
       <div class="form-group full-width">
-        <label>مبلغ السداد (ر.س) *</label>
+        <label>مبلغ السداد (شيكل) *</label>
         <input type="number" name="amount" id="paymentAmount" step="0.01" min="0.01" max="${tx.remaining}" required value="${tx.remaining}" />
         <div class="preset-row">
           <button type="button" class="preset-btn" id="payRemainingBtn">سداد المبلغ المتبقي (${formatMoney(
@@ -1296,11 +1296,11 @@ async function openQuickAddCustomerModal() {
             <input type="text" name="service_type" placeholder="تغيير زيت وفحص دوري" />
           </div>
           <div class="form-group">
-            <label>المبلغ الإجمالي (ر.س)</label>
+            <label>المبلغ الإجمالي (شيكل)</label>
             <input type="number" name="amount" step="0.01" min="0" placeholder="0" />
           </div>
           <div class="form-group">
-            <label>المبلغ المدفوع (ر.س)</label>
+            <label>المبلغ المدفوع (شيكل)</label>
             <input type="number" name="paid_amount" step="0.01" min="0" placeholder="0" />
           </div>
           <div class="form-group">
@@ -1612,7 +1612,7 @@ async function openMaintenanceModal(preselectedVehicleId = null) {
         <input type="number" id="maintMileage" name="mileage" value="${initialVehicle.current_mileage || 0}" />
       </div>
       <div class="form-group">
-        <label>التكلفة</label>
+        <label>التكلفة (شيكل)</label>
         <input type="number" name="cost" step="0.01" value="0" />
       </div>
       <div class="form-group">
@@ -1767,7 +1767,7 @@ async function openCustomerProfileModal(customerId) {
                   (r) => `
           <div class="vehicle-box" style="margin-bottom:8px;">
             <div><strong>${escapeHtml(r.service_date)}</strong> — ${escapeHtml(r.service_type)}</div>
-            <div class="muted">${escapeHtml(r.make)} ${escapeHtml(r.model)} (${escapeHtml(r.plate_number)}) • العداد: ${Number(r.mileage || 0).toLocaleString()} كم • التكلفة: ${Number(r.cost || 0)}</div>
+            <div class="muted">${escapeHtml(r.make)} ${escapeHtml(r.model)} (${escapeHtml(r.plate_number)}) • العداد: ${Number(r.mileage || 0).toLocaleString()} كم • التكلفة: ${formatMoney(r.cost || 0)}</div>
           </div>`
                 )
                 .join('')
@@ -1803,7 +1803,7 @@ async function triggerSingleReminder(vehicleId) {
     showToast(
       res.status === 'sent'
         ? 'تم إرسال التذكير للزبون بنجاح'
-        : 'تم تسجيل التذكير بنجاح (وضع المحاكاة المحلي)',
+        : 'تم تجهيز التذكير — افتح رابط واتساب الجاهز من مركز التذكيرات (مجاني)',
       'success'
     );
     await refreshGlobalIndicators();

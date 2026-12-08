@@ -273,7 +273,7 @@ function seedSampleData(db) {
   insertTransaction.run(
     'receivable', c2, 'سارة عبد الله القحطاني', '966559876543',
     'صيانة 60 ألف كم شاملة + فحص الفرامل', addDaysToDateStr(today, -10),
-    addDaysToDateStr(today, -3), 1450, 700, 'transfer', 'دفعة أولى 700 ر.س'
+    addDaysToDateStr(today, -3), 1450, 700, 'transfer', 'دفعة أولى 700 شيكل'
   );
   insertTransaction.run(
     'receivable', c4, 'عمر ناصر الشهري', '966561122334',

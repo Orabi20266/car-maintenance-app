@@ -315,7 +315,7 @@
           amount: 1450,
           paid_amount: 700,
           payment_method: 'transfer',
-          notes: 'دفعة أولى 700 ر.س',
+          notes: 'دفعة أولى 700 شيكل',
         },
         {
           id: 3,
