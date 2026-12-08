@@ -1,4 +1,5 @@
 const { addDaysToDateStr, formatLocalDate } = require('./db');
+const Accounting = require('../public/accounting');
 const {
   getSettingsMap,
   listUpcomingAndDueVehicles,
@@ -73,6 +74,118 @@ function normalizeOptionalDate(value) {
   return str;
 }
 
+function pickNumber(value, fallback = 0) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    throw Object.assign(new Error('قيمة رقمية غير صالحة'), { statusCode: 400 });
+  }
+  return num;
+}
+
+function loadEnrichedTransactions(db, todayStr) {
+  const customers = new Map(
+    db.prepare('SELECT id, name, phone FROM customers').all().map((c) => [c.id, c])
+  );
+  return db
+    .prepare('SELECT * FROM transactions ORDER BY txn_date DESC, id DESC')
+    .all()
+    .map((t) => {
+      const customer = t.customer_id ? customers.get(t.customer_id) : null;
+      return Accounting.enrichTransaction(
+        {
+          ...t,
+          party_name: customer ? customer.name : t.party_name,
+          party_phone: customer ? customer.phone : t.party_phone,
+        },
+        todayStr
+      );
+    });
+}
+
+function financeSummary(db, todayStr) {
+  return Accounting.summarize(
+    loadEnrichedTransactions(db, todayStr),
+    todayStr,
+    todayStr.slice(0, 7)
+  );
+}
+
+function parseTransactionInput(db, body, existing, todayStr) {
+  const direction =
+    body.direction !== undefined ? String(body.direction) : existing?.direction || 'receivable';
+  if (!Accounting.DIRECTIONS.includes(direction)) {
+    throw Object.assign(new Error('نوع العملية غير صالح'), { statusCode: 400 });
+  }
+
+  const partyNameRaw = body.party_name !== undefined ? body.party_name : existing?.party_name;
+  const partyName = assertNonEmptyString(
+    typeof partyNameRaw === 'string' ? partyNameRaw : String(partyNameRaw ?? ''),
+    'اسم الزبون أو التاجر'
+  );
+
+  let customerId = null;
+  if (direction === 'receivable') {
+    const raw = body.customer_id !== undefined ? body.customer_id : existing?.customer_id;
+    if (raw !== undefined && raw !== null && raw !== '') {
+      customerId = Number.parseInt(raw, 10);
+      const found =
+        Number.isInteger(customerId) &&
+        db.prepare('SELECT id FROM customers WHERE id = ?').get(customerId);
+      if (!found) {
+        throw Object.assign(new Error('الزبون المرتبط غير موجود'), { statusCode: 400 });
+      }
+    }
+  }
+
+  const txnDateRaw = body.txn_date !== undefined ? body.txn_date : existing?.txn_date;
+  const txnDate = txnDateRaw ? normalizeOptionalDate(txnDateRaw) : todayStr;
+  const dueDate = normalizeOptionalDate(
+    body.due_date !== undefined ? body.due_date : existing ? existing.due_date : null
+  );
+
+  const amount = Accounting.round2(pickNumber(body.amount, existing?.amount ?? 0));
+  if (!(amount > 0)) {
+    throw Object.assign(new Error('مبلغ الفاتورة يجب أن يكون أكبر من صفر'), { statusCode: 400 });
+  }
+
+  const paidAmount = Accounting.round2(
+    pickNumber(body.paid_amount, existing?.paid_amount ?? 0)
+  );
+  if (paidAmount < 0) {
+    throw Object.assign(new Error('المبلغ المدفوع لا يمكن أن يكون سالباً'), { statusCode: 400 });
+  }
+  if (paidAmount > amount) {
+    throw Object.assign(new Error('المبلغ المدفوع أكبر من إجمالي الفاتورة'), {
+      statusCode: 400,
+    });
+  }
+
+  const paymentMethod = Accounting.PAYMENT_METHODS.includes(body.payment_method)
+    ? body.payment_method
+    : existing?.payment_method || 'cash';
+
+  return {
+    direction,
+    customer_id: customerId,
+    party_name: partyName,
+    party_phone:
+      body.party_phone !== undefined
+        ? String(body.party_phone).trim()
+        : existing?.party_phone || '',
+    service_type:
+      body.service_type !== undefined
+        ? String(body.service_type).trim()
+        : existing?.service_type || '',
+    txn_date: txnDate,
+    due_date: dueDate,
+    amount,
+    paid_amount: paidAmount,
+    payment_method: paymentMethod,
+    notes: body.notes !== undefined ? String(body.notes).trim() : existing?.notes || '',
+  };
+}
+
 async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
   const url = new URL(req.url, 'http://localhost');
   const pathname = url.pathname;
@@ -89,6 +202,8 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
       const remindersSentCount = db
         .prepare("SELECT COUNT(*) AS cnt FROM reminders_log WHERE status IN ('sent', 'simulated')")
         .get().cnt;
+      const transactionCount = db.prepare('SELECT COUNT(*) AS cnt FROM transactions').get().cnt;
+      const finance = financeSummary(db, effectiveToday);
 
       const queue = listUpcomingAndDueVehicles(db, { todayStr: effectiveToday });
       const dueNow = queue.filter((v) => v.is_due_for_reminder && !v.already_reminded);
@@ -131,10 +246,17 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
           vehicles: vehicleCount,
           maintenance_records: maintenanceCount,
           reminders_sent: remindersSentCount,
+          transactions: transactionCount,
           due_pending_count: dueNow.length,
           due_window_count: dueInWindow.length,
           overdue_count: overdue.length,
+          receivable_total: finance.receivable_total,
+          receivable_count: finance.receivable_count,
+          receivable_overdue_count: finance.receivable_overdue_count,
+          payable_total: finance.payable_total,
+          payable_count: finance.payable_count,
         },
+        finance,
         due_now: dueNow,
         due_window: dueInWindow,
         overdue,
@@ -182,8 +304,21 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
         vehiclesByCustomer.get(v.customer_id).push(v);
       }
 
+      const debtRows = db
+        .prepare(`
+          SELECT customer_id, SUM(MAX(0, amount - paid_amount)) AS remaining
+          FROM transactions
+          WHERE direction = 'receivable' AND customer_id IS NOT NULL
+          GROUP BY customer_id
+        `)
+        .all();
+      const debtByCustomer = new Map(
+        debtRows.map((row) => [row.customer_id, Accounting.round2(row.remaining || 0)])
+      );
+
       const enriched = customers.map((c) => ({
         ...c,
+        debt_remaining: debtByCustomer.get(c.id) || 0,
         vehicles: vehiclesByCustomer.get(c.id) || [],
       }));
 
@@ -218,7 +353,13 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
           ORDER BY r.id DESC
         `)
         .all(customerId);
-      return sendJson(res, 200, { customer, vehicles, records, reminders });
+      const transactions = db
+        .prepare(
+          'SELECT * FROM transactions WHERE customer_id = ? ORDER BY txn_date DESC, id DESC'
+        )
+        .all(customerId)
+        .map((t) => Accounting.enrichTransaction(t, effectiveToday));
+      return sendJson(res, 200, { customer, vehicles, records, reminders, transactions });
     }
 
     if (method === 'POST' && pathname === '/api/customers') {
@@ -645,15 +786,151 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
       return sendJson(res, result.ok ? 200 : 502, result);
     }
 
-    // 6. Data management: permanently delete all operational data (settings are kept)
+    // 6. Accounting: customer invoices (receivable) and supplier debts (payable)
+    if (method === 'GET' && pathname === '/api/accounting') {
+      const direction = url.searchParams.get('direction') || 'all';
+      const status = url.searchParams.get('status') || 'all';
+      const customerId = optionalInt(url.searchParams.get('customer_id'), null);
+      const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+
+      let items = loadEnrichedTransactions(db, effectiveToday);
+      if (direction !== 'all') items = items.filter((t) => t.direction === direction);
+      if (customerId) items = items.filter((t) => t.customer_id === customerId);
+      if (status === 'open') items = items.filter((t) => t.remaining > 0);
+      else if (status !== 'all') items = items.filter((t) => t.status === status);
+      if (q) {
+        items = items.filter((t) =>
+          [t.party_name, t.party_phone, t.service_type, t.notes].some((f) =>
+            String(f || '').toLowerCase().includes(q)
+          )
+        );
+      }
+
+      return sendJson(res, 200, {
+        today: effectiveToday,
+        transactions: items,
+        summary: financeSummary(db, effectiveToday),
+      });
+    }
+
+    const paymentMatch = pathname.match(/^\/api\/accounting\/(\d+)\/payment$/);
+    if (method === 'POST' && paymentMatch) {
+      const id = Number(paymentMatch[1]);
+      const existing = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
+      if (!existing) {
+        return sendJson(res, 404, { error: 'الفاتورة غير موجودة' });
+      }
+      const body = await readJsonBody(req);
+      const payment = Accounting.round2(pickNumber(body.amount, 0));
+      if (!(payment > 0)) {
+        return sendJson(res, 400, { error: 'مبلغ السداد يجب أن يكون أكبر من صفر' });
+      }
+      const current = Accounting.enrichTransaction(existing, effectiveToday);
+      if (current.remaining <= 0) {
+        return sendJson(res, 400, { error: 'هذه الفاتورة مسددة بالكامل' });
+      }
+      if (payment > current.remaining) {
+        return sendJson(res, 400, { error: 'مبلغ السداد أكبر من المبلغ المتبقي' });
+      }
+      db.prepare(`
+        UPDATE transactions
+        SET paid_amount = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(Accounting.round2(current.paid_amount + payment), id);
+      const updated = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
+      return sendJson(res, 200, {
+        transaction: Accounting.enrichTransaction(updated, effectiveToday),
+        summary: financeSummary(db, effectiveToday),
+      });
+    }
+
+    const transactionIdMatch = pathname.match(/^\/api\/accounting\/(\d+)$/);
+    if (method === 'POST' && pathname === '/api/accounting') {
+      const body = await readJsonBody(req);
+      const values = parseTransactionInput(db, body, null, effectiveToday);
+      const info = db.prepare(`
+        INSERT INTO transactions (
+          direction, customer_id, party_name, party_phone, service_type,
+          txn_date, due_date, amount, paid_amount, payment_method, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        values.direction,
+        values.customer_id,
+        values.party_name,
+        values.party_phone,
+        values.service_type,
+        values.txn_date,
+        values.due_date,
+        values.amount,
+        values.paid_amount,
+        values.payment_method,
+        values.notes
+      );
+      const created = db
+        .prepare('SELECT * FROM transactions WHERE id = ?')
+        .get(Number(info.lastInsertRowid));
+      return sendJson(res, 201, {
+        transaction: Accounting.enrichTransaction(created, effectiveToday),
+        summary: financeSummary(db, effectiveToday),
+      });
+    }
+
+    if (method === 'PUT' && transactionIdMatch) {
+      const id = Number(transactionIdMatch[1]);
+      const existing = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
+      if (!existing) {
+        return sendJson(res, 404, { error: 'الفاتورة غير موجودة' });
+      }
+      const body = await readJsonBody(req);
+      const values = parseTransactionInput(db, body, existing, effectiveToday);
+      db.prepare(`
+        UPDATE transactions
+        SET direction = ?, customer_id = ?, party_name = ?, party_phone = ?,
+            service_type = ?, txn_date = ?, due_date = ?, amount = ?, paid_amount = ?,
+            payment_method = ?, notes = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(
+        values.direction,
+        values.customer_id,
+        values.party_name,
+        values.party_phone,
+        values.service_type,
+        values.txn_date,
+        values.due_date,
+        values.amount,
+        values.paid_amount,
+        values.payment_method,
+        values.notes,
+        id
+      );
+      const updated = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id);
+      return sendJson(res, 200, {
+        transaction: Accounting.enrichTransaction(updated, effectiveToday),
+        summary: financeSummary(db, effectiveToday),
+      });
+    }
+
+    if (method === 'DELETE' && transactionIdMatch) {
+      const id = Number(transactionIdMatch[1]);
+      const info = db.prepare('DELETE FROM transactions WHERE id = ?').run(id);
+      if (info.changes === 0) {
+        return sendJson(res, 404, { error: 'الفاتورة غير موجودة' });
+      }
+      return sendJson(res, 200, {
+        deleted: true,
+        summary: financeSummary(db, effectiveToday),
+      });
+    }
+
+    // 7. Data management: permanently delete all operational data (settings are kept)
     if (method === 'DELETE' && pathname === '/api/data') {
       db.exec('BEGIN');
       try {
         db.exec(
-          'DELETE FROM reminders_log; DELETE FROM maintenance_records; DELETE FROM vehicles; DELETE FROM customers;'
+          'DELETE FROM transactions; DELETE FROM reminders_log; DELETE FROM maintenance_records; DELETE FROM vehicles; DELETE FROM customers;'
         );
         db.exec(
-          "DELETE FROM sqlite_sequence WHERE name IN ('customers','vehicles','maintenance_records','reminders_log')"
+          "DELETE FROM sqlite_sequence WHERE name IN ('customers','vehicles','maintenance_records','reminders_log','transactions')"
         );
         db.exec('COMMIT');
       } catch (err) {
@@ -662,11 +939,11 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
       }
       return sendJson(res, 200, {
         deleted: true,
-        message: 'تم حذف جميع بيانات الزبائن والمركبات والسجلات نهائياً',
+        message: 'تم حذف جميع بيانات الزبائن والمركبات والسجلات والديون نهائياً',
       });
     }
 
-    // 7. WhatsApp connection test
+    // 8. WhatsApp connection test
     if (method === 'POST' && pathname === '/api/whatsapp/test') {
       const body = await readJsonBody(req);
       const result = await sendWhatsAppTestMessage(db, {
@@ -677,7 +954,7 @@ async function handleApiRequest(req, res, db, { todayStr, fetchImpl } = {}) {
       return sendJson(res, result.ok ? 200 : 502, result);
     }
 
-    // 8. Settings
+    // 9. Settings
     if (method === 'GET' && pathname === '/api/settings') {
       return sendJson(res, 200, { settings: getSettingsMap(db) });
     }

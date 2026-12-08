@@ -1,6 +1,6 @@
 {
   "name": "car-maintenance-app",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "تطبيق ويب لإدارة عمليات الصيانة الدورية للسيارات وسجلات الزبائن والتذكير قبل أسبوع من الموعد",
   "main": "server.js",
   "scripts": {

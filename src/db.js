@@ -117,6 +117,28 @@ function initDatabase(dbPath, { seed = true } = {}) {
       sent_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
+    CREATE TABLE IF NOT EXISTS transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      direction TEXT NOT NULL DEFAULT 'receivable',
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      party_name TEXT NOT NULL,
+      party_phone TEXT DEFAULT '',
+      service_type TEXT DEFAULT '',
+      txn_date TEXT NOT NULL,
+      due_date TEXT DEFAULT NULL,
+      amount REAL NOT NULL DEFAULT 0,
+      paid_amount REAL NOT NULL DEFAULT 0,
+      payment_method TEXT DEFAULT 'cash',
+      notes TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_transactions_customer
+      ON transactions (customer_id);
+    CREATE INDEX IF NOT EXISTS idx_transactions_direction
+      ON transactions (direction, txn_date);
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -164,6 +186,12 @@ function seedSampleData(db) {
       vehicle_id, service_date, service_type, mileage, cost, notes,
       next_maintenance_date, next_maintenance_mileage
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const insertTransaction = db.prepare(`
+    INSERT INTO transactions (
+      direction, customer_id, party_name, party_phone, service_type,
+      txn_date, due_date, amount, paid_amount, payment_method, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const c1 = insertCustomer.run(
@@ -236,6 +264,26 @@ function seedSampleData(db) {
   insertRecord.run(
     v4, addDaysToDateStr(today, -92), 'تغيير زيت المحرك وفلتر المكيف', 115000, 390,
     'ينصح بفحص زيت القير في الزيارة القادمة', overdue2Days, 120000
+  );
+
+  insertTransaction.run(
+    'receivable', c1, 'أحمد محمد العتيبي', '966501234567',
+    'تغيير زيت المحرك والفلتر', past90Days, past90Days, 280, 280, 'cash', ''
+  );
+  insertTransaction.run(
+    'receivable', c2, 'سارة عبد الله القحطاني', '966559876543',
+    'صيانة 60 ألف كم شاملة + فحص الفرامل', addDaysToDateStr(today, -10),
+    addDaysToDateStr(today, -3), 1450, 700, 'transfer', 'دفعة أولى 700 ر.س'
+  );
+  insertTransaction.run(
+    'receivable', c4, 'عمر ناصر الشهري', '966561122334',
+    'فحص الدبل وتغيير زيت القير', addDaysToDateStr(today, -20),
+    addDaysToDateStr(today, 5), 900, 0, 'credit', ''
+  );
+  insertTransaction.run(
+    'payable', null, 'مؤسسة قطع الغيار الحديثة', '966555001122',
+    'قطع غيار — فحمات وزيوت', addDaysToDateStr(today, -15),
+    addDaysToDateStr(today, 10), 2200, 500, 'transfer', 'مورد قطع الغيار'
   );
 }
 

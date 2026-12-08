@@ -883,7 +883,7 @@ tr:hover td {
 
   .mobile-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     position: fixed;
     bottom: 0;
     left: 0;
@@ -906,9 +906,9 @@ tr:hover td {
     background: transparent;
     color: var(--text-muted);
     font-family: inherit;
-    font-size: 0.72rem;
+    font-size: 0.66rem;
     font-weight: 600;
-    padding: 6px 2px;
+    padding: 5px 1px;
     border-radius: 8px;
     cursor: pointer;
   }
@@ -1257,4 +1257,131 @@ tr:hover td {
 
 .test-result.fail {
   color: var(--danger);
+}
+
+/* Accounting & debts */
+.finance-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.finance-kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 3px solid var(--border);
+}
+
+.finance-kpi.receivable {
+  border-top-color: var(--warning);
+}
+
+.finance-kpi.payable {
+  border-top-color: var(--danger);
+}
+
+.finance-kpi.collected {
+  border-top-color: var(--success);
+}
+
+.finance-kpi.net {
+  border-top-color: var(--primary);
+}
+
+.finance-kpi .finance-label {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.finance-kpi .finance-value {
+  font-size: 1.4rem;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.finance-kpi .finance-note {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.money {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tx-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.debt-party {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.debt-party small {
+  color: var(--text-muted);
+}
+
+.quick-section {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.quick-section + .quick-section {
+  margin-top: 4px;
+}
+
+.quick-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.quick-section-head strong {
+  font-size: 0.92rem;
+}
+
+.quick-section .form-grid {
+  margin: 0;
+}
+
+.form-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.form-inline-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary);
+}
+
+@media (max-width: 640px) {
+  .finance-kpis {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .finance-kpi .finance-value {
+    font-size: 1.15rem;
+  }
 }

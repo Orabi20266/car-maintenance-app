@@ -14,6 +14,13 @@
         ? globalThis.WhatsAppDelivery
         : null;
 
+  const AccountingCore =
+    typeof require === 'function'
+      ? require('./accounting.js')
+      : typeof globalThis !== 'undefined'
+        ? globalThis.AccountingCore
+        : null;
+
   const DEFAULT_SETTINGS = {
     workshop_name: 'مركز الصيانة المتكامل للسيارات',
     workshop_phone: '0500000000',
@@ -127,7 +134,13 @@
     const past90Days = addDaysToDateStr(todayStr, -83);
 
     return {
-      seq: { customers: 4, vehicles: 4, maintenance_records: 4, reminders_log: 0 },
+      seq: {
+        customers: 4,
+        vehicles: 4,
+        maintenance_records: 4,
+        reminders_log: 0,
+        transactions: 4,
+      },
       settings: { ...DEFAULT_SETTINGS },
       customers: [
         {
@@ -275,6 +288,64 @@
           next_maintenance_mileage: 120000,
         },
       ],
+      transactions: [
+        {
+          id: 1,
+          direction: 'receivable',
+          customer_id: 1,
+          party_name: 'أحمد محمد العتيبي',
+          party_phone: '966501234567',
+          service_type: 'تغيير زيت المحرك والفلتر',
+          txn_date: past90Days,
+          due_date: past90Days,
+          amount: 280,
+          paid_amount: 280,
+          payment_method: 'cash',
+          notes: '',
+        },
+        {
+          id: 2,
+          direction: 'receivable',
+          customer_id: 2,
+          party_name: 'سارة عبد الله القحطاني',
+          party_phone: '966559876543',
+          service_type: 'صيانة 60 ألف كم شاملة + فحص الفرامل',
+          txn_date: addDaysToDateStr(todayStr, -10),
+          due_date: addDaysToDateStr(todayStr, -3),
+          amount: 1450,
+          paid_amount: 700,
+          payment_method: 'transfer',
+          notes: 'دفعة أولى 700 ر.س',
+        },
+        {
+          id: 3,
+          direction: 'receivable',
+          customer_id: 4,
+          party_name: 'عمر ناصر الشهري',
+          party_phone: '966561122334',
+          service_type: 'فحص الدبل وتغيير زيت القير',
+          txn_date: addDaysToDateStr(todayStr, -20),
+          due_date: addDaysToDateStr(todayStr, 5),
+          amount: 900,
+          paid_amount: 0,
+          payment_method: 'credit',
+          notes: '',
+        },
+        {
+          id: 4,
+          direction: 'payable',
+          customer_id: null,
+          party_name: 'مؤسسة قطع الغيار الحديثة',
+          party_phone: '966555001122',
+          service_type: 'قطع غيار — فحمات وزيوت',
+          txn_date: addDaysToDateStr(todayStr, -15),
+          due_date: addDaysToDateStr(todayStr, 10),
+          amount: 2200,
+          paid_amount: 500,
+          payment_method: 'transfer',
+          notes: 'مورد قطع الغيار',
+        },
+      ],
       reminders_log: [],
     };
   }
@@ -295,6 +366,19 @@
           try {
             const parsed = JSON.parse(raw);
             parsed.settings = { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) };
+            parsed.transactions = Array.isArray(parsed.transactions) ? parsed.transactions : [];
+            parsed.reminders_log = Array.isArray(parsed.reminders_log) ? parsed.reminders_log : [];
+            parsed.maintenance_records = Array.isArray(parsed.maintenance_records)
+              ? parsed.maintenance_records
+              : [];
+            parsed.seq = {
+              customers: 0,
+              vehicles: 0,
+              maintenance_records: 0,
+              reminders_log: 0,
+              transactions: 0,
+              ...(parsed.seq || {}),
+            };
             return parsed;
           } catch {
             // fall through to recreate
@@ -304,12 +388,19 @@
       const initial = seed
         ? createSeedState(getToday())
         : {
-            seq: { customers: 0, vehicles: 0, maintenance_records: 0, reminders_log: 0 },
+            seq: {
+              customers: 0,
+              vehicles: 0,
+              maintenance_records: 0,
+              reminders_log: 0,
+              transactions: 0,
+            },
             settings: { ...DEFAULT_SETTINGS },
             customers: [],
             vehicles: [],
             maintenance_records: [],
             reminders_log: [],
+            transactions: [],
           };
       if (storage) storage.setItem(STORAGE_KEY, JSON.stringify(initial));
       return initial;
@@ -326,6 +417,109 @@
     function nextId(table) {
       db.seq[table] = (db.seq[table] || 0) + 1;
       return db.seq[table];
+    }
+
+    function enrichTransaction(t) {
+      const customer = t.customer_id
+        ? db.customers.find((c) => c.id === t.customer_id)
+        : null;
+      return AccountingCore.enrichTransaction(
+        {
+          ...t,
+          party_name: customer ? customer.name : t.party_name,
+          party_phone: customer ? customer.phone : t.party_phone,
+        },
+        getToday()
+      );
+    }
+
+    function listTransactions() {
+      return [...db.transactions]
+        .map(enrichTransaction)
+        .sort(
+          (a, b) => String(b.txn_date).localeCompare(String(a.txn_date)) || b.id - a.id
+        );
+    }
+
+    function financeSummary() {
+      const today = getToday();
+      return AccountingCore.summarize(listTransactions(), today, today.slice(0, 7));
+    }
+
+    function parseTransactionInput(body, existing = null) {
+      const direction =
+        body.direction !== undefined
+          ? String(body.direction)
+          : existing?.direction || 'receivable';
+      if (!AccountingCore.DIRECTIONS.includes(direction)) {
+        throw new Error('نوع العملية غير صالح');
+      }
+
+      const partyNameRaw =
+        body.party_name !== undefined ? body.party_name : existing?.party_name;
+      const partyName = String(partyNameRaw ?? '').trim();
+      if (!partyName) throw new Error('اسم الزبون أو التاجر مطلوب');
+
+      let customerId = null;
+      if (direction === 'receivable') {
+        const raw = body.customer_id !== undefined ? body.customer_id : existing?.customer_id;
+        if (raw !== undefined && raw !== null && raw !== '') {
+          customerId = Number.parseInt(raw, 10);
+          if (!db.customers.some((c) => c.id === customerId)) {
+            throw new Error('الزبون المرتبط غير موجود');
+          }
+        }
+      }
+
+      const txnDateRaw = body.txn_date !== undefined ? body.txn_date : existing?.txn_date;
+      const txnDate = txnDateRaw ? String(txnDateRaw).trim() : getToday();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(txnDate)) {
+        throw new Error('صيغة التاريخ يجب أن تكون YYYY-MM-DD');
+      }
+      const dueDateRaw =
+        body.due_date !== undefined ? body.due_date : existing ? existing.due_date : null;
+      const dueDate = dueDateRaw ? String(dueDateRaw).trim() : null;
+      if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+        throw new Error('صيغة تاريخ الاستحقاق يجب أن تكون YYYY-MM-DD');
+      }
+
+      const amount = AccountingCore.round2(
+        Number(body.amount !== undefined ? body.amount : existing?.amount ?? 0)
+      );
+      if (!Number.isFinite(amount) || !(amount > 0)) {
+        throw new Error('مبلغ الفاتورة يجب أن يكون أكبر من صفر');
+      }
+      const paidAmount = AccountingCore.round2(
+        Number(body.paid_amount !== undefined ? body.paid_amount : existing?.paid_amount ?? 0)
+      );
+      if (!Number.isFinite(paidAmount) || paidAmount < 0) {
+        throw new Error('المبلغ المدفوع لا يمكن أن يكون سالباً');
+      }
+      if (paidAmount > amount) {
+        throw new Error('المبلغ المدفوع أكبر من إجمالي الفاتورة');
+      }
+
+      return {
+        direction,
+        customer_id: customerId,
+        party_name: partyName,
+        party_phone:
+          body.party_phone !== undefined
+            ? String(body.party_phone).trim()
+            : existing?.party_phone || '',
+        service_type:
+          body.service_type !== undefined
+            ? String(body.service_type).trim()
+            : existing?.service_type || '',
+        txn_date: txnDate,
+        due_date: dueDate,
+        amount,
+        paid_amount: paidAmount,
+        payment_method: AccountingCore.PAYMENT_METHODS.includes(body.payment_method)
+          ? body.payment_method
+          : existing?.payment_method || 'cash',
+        notes: body.notes !== undefined ? String(body.notes).trim() : existing?.notes || '',
+      };
     }
 
     function enrichVehicle(v, effectiveToday) {
@@ -580,6 +774,8 @@
           };
         });
 
+        const finance = financeSummary();
+
         return {
           today: effectiveToday,
           lead_days: leadDays,
@@ -588,10 +784,17 @@
             vehicles: db.vehicles.length,
             maintenance_records: db.maintenance_records.length,
             reminders_sent: db.reminders_log.filter((r) => r.status !== 'failed').length,
+            transactions: db.transactions.length,
             due_pending_count: dueNow.length,
             due_window_count: dueWindow.length,
             overdue_count: overdue.length,
+            receivable_total: finance.receivable_total,
+            receivable_count: finance.receivable_count,
+            receivable_overdue_count: finance.receivable_overdue_count,
+            payable_total: finance.payable_total,
+            payable_count: finance.payable_count,
           },
+          finance,
           due_now: dueNow,
           due_window: dueWindow,
           overdue,
@@ -607,6 +810,15 @@
           .sort((a, b) => b.id - a.id)
           .map((c) => ({
             ...c,
+            debt_remaining: AccountingCore.round2(
+              db.transactions
+                .filter((t) => t.direction === 'receivable' && t.customer_id === c.id)
+                .reduce(
+                  (sum, t) =>
+                    sum + Math.max(0, Number(t.amount || 0) - Number(t.paid_amount || 0)),
+                  0
+                )
+            ),
             vehicles: db.vehicles
               .filter((v) => v.customer_id === c.id)
               .map((v) => enrichVehicle(v, effectiveToday)),
@@ -645,7 +857,13 @@
             const v = vehicles.find((x) => x.id === r.vehicle_id) || {};
             return { ...r, make: v.make, model: v.model, plate_number: v.plate_number };
           });
-        return { customer, vehicles, records, reminders };
+        const transactions = db.transactions
+          .filter((t) => t.customer_id === id)
+          .map(enrichTransaction)
+          .sort(
+            (a, b) => String(b.txn_date).localeCompare(String(a.txn_date)) || b.id - a.id
+          );
+        return { customer, vehicles, records, reminders, transactions };
       }
 
       if (method === 'POST' && pathname === '/api/customers') {
@@ -693,6 +911,9 @@
           (m) => !removedVehicleIds.has(m.vehicle_id)
         );
         db.reminders_log = db.reminders_log.filter((r) => r.customer_id !== id);
+        db.transactions.forEach((t) => {
+          if (t.customer_id === id) t.customer_id = null;
+        });
         saveStore();
         return { deleted: true };
       }
@@ -907,6 +1128,96 @@
         });
       }
 
+      // Accounting: customer invoices (receivable) and supplier debts (payable)
+      if (method === 'GET' && pathname === '/api/accounting') {
+        const direction = url.searchParams.get('direction') || 'all';
+        const status = url.searchParams.get('status') || 'all';
+        const customerId = Number.parseInt(url.searchParams.get('customer_id'), 10);
+        const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+
+        let items = listTransactions();
+        if (direction !== 'all') items = items.filter((t) => t.direction === direction);
+        if (Number.isInteger(customerId)) {
+          items = items.filter((t) => t.customer_id === customerId);
+        }
+        if (status === 'open') items = items.filter((t) => t.remaining > 0);
+        else if (status !== 'all') items = items.filter((t) => t.status === status);
+        if (q) {
+          items = items.filter((t) =>
+            [t.party_name, t.party_phone, t.service_type, t.notes].some((f) =>
+              String(f || '').toLowerCase().includes(q)
+            )
+          );
+        }
+
+        return {
+          today: effectiveToday,
+          transactions: items,
+          summary: financeSummary(),
+        };
+      }
+
+      const paymentMatch = pathname.match(/^\/api\/accounting\/(\d+)\/payment$/);
+      if (method === 'POST' && paymentMatch) {
+        const id = Number(paymentMatch[1]);
+        const tx = db.transactions.find((t) => t.id === id);
+        if (!tx) throw new Error('الفاتورة غير موجودة');
+        const payment = AccountingCore.round2(Number(body.amount));
+        if (!Number.isFinite(payment) || !(payment > 0)) {
+          throw new Error('مبلغ السداد يجب أن يكون أكبر من صفر');
+        }
+        const current = enrichTransaction(tx);
+        if (current.remaining <= 0) throw new Error('هذه الفاتورة مسددة بالكامل');
+        if (payment > current.remaining) {
+          throw new Error('مبلغ السداد أكبر من المبلغ المتبقي');
+        }
+        tx.paid_amount = AccountingCore.round2(current.paid_amount + payment);
+        saveStore();
+        return {
+          transaction: enrichTransaction(tx),
+          summary: financeSummary(),
+        };
+      }
+
+      const transactionMatch = pathname.match(/^\/api\/accounting\/(\d+)$/);
+      if (method === 'POST' && pathname === '/api/accounting') {
+        const values = parseTransactionInput(body);
+        const created = {
+          id: nextId('transactions'),
+          ...values,
+          created_at: formatLocalDateTime(new Date()),
+          updated_at: formatLocalDateTime(new Date()),
+        };
+        db.transactions.push(created);
+        saveStore();
+        return {
+          transaction: enrichTransaction(created),
+          summary: financeSummary(),
+        };
+      }
+
+      if (method === 'PUT' && transactionMatch) {
+        const id = Number(transactionMatch[1]);
+        const tx = db.transactions.find((t) => t.id === id);
+        if (!tx) throw new Error('الفاتورة غير موجودة');
+        const values = parseTransactionInput(body, tx);
+        Object.assign(tx, values, { updated_at: formatLocalDateTime(new Date()) });
+        saveStore();
+        return {
+          transaction: enrichTransaction(tx),
+          summary: financeSummary(),
+        };
+      }
+
+      if (method === 'DELETE' && transactionMatch) {
+        const id = Number(transactionMatch[1]);
+        const before = db.transactions.length;
+        db.transactions = db.transactions.filter((t) => t.id !== id);
+        if (db.transactions.length === before) throw new Error('الفاتورة غير موجودة');
+        saveStore();
+        return { deleted: true, summary: financeSummary() };
+      }
+
       if (method === 'POST' && pathname === '/api/whatsapp/test') {
         const mode = db.settings.delivery_mode;
         if (!['whatsapp_cloud', 'whatsapp_gateway'].includes(mode)) {
@@ -953,11 +1264,18 @@
         db.vehicles = [];
         db.maintenance_records = [];
         db.reminders_log = [];
-        db.seq = { customers: 0, vehicles: 0, maintenance_records: 0, reminders_log: 0 };
+        db.transactions = [];
+        db.seq = {
+          customers: 0,
+          vehicles: 0,
+          maintenance_records: 0,
+          reminders_log: 0,
+          transactions: 0,
+        };
         saveStore();
         return {
           deleted: true,
-          message: 'تم حذف جميع بيانات الزبائن والمركبات والسجلات نهائياً',
+          message: 'تم حذف جميع بيانات الزبائن والمركبات والسجلات والديون نهائياً',
         };
       }
 
@@ -1013,12 +1331,20 @@
           throw new Error('ملف النسخة الاحتياطية غير صالح');
         }
         db = {
-          seq: parsed.seq || { customers: 100, vehicles: 100, maintenance_records: 100, reminders_log: 100 },
+          seq: {
+            customers: 100,
+            vehicles: 100,
+            maintenance_records: 100,
+            reminders_log: 100,
+            transactions: 100,
+            ...(parsed.seq || {}),
+          },
           settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
           customers: parsed.customers,
           vehicles: parsed.vehicles,
           maintenance_records: parsed.maintenance_records || [],
           reminders_log: parsed.reminders_log || [],
+          transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
         };
         saveStore();
         return true;

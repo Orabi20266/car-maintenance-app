@@ -35,6 +35,9 @@
         <button class="nav-item" data-view="maintenance">
           <span class="nav-label">سجل الصيانة والمواعيد</span>
         </button>
+        <button class="nav-item" data-view="accounting">
+          <span class="nav-label">المحاسبة والديون</span>
+        </button>
         <button class="nav-item" data-view="reminders">
           <span class="nav-label">مركز التذكيرات (قبل أسبوع)</span>
           <span class="nav-badge hidden" id="navDueBadge">0</span>
@@ -66,6 +69,9 @@
         <div class="topbar-actions">
           <button class="btn btn-outline" id="btnQuickRunReminders">
             فحص وإرسال التذكيرات المستحقة
+          </button>
+          <button class="btn btn-outline" id="btnQuickAddCustomer">
+            + زبون سريع
           </button>
           <button class="btn btn-primary" id="btnQuickAddMaintenance">
             + تسجيل صيانة وموعد قادم
@@ -157,6 +163,44 @@
               <h2>سجل عمليات الصيانة الدورية</h2>
             </div>
             <div class="table-wrap" id="maintenanceTableWrap"></div>
+          </div>
+        </section>
+
+        <!-- View: Accounting & Debts -->
+        <section id="view-accounting" class="view">
+          <div class="toolbar">
+            <div class="search-box">
+              <input
+                type="search"
+                id="accountingSearchInput"
+                placeholder="ابحث باسم الزبون أو التاجر، الهاتف، أو نوع الصيانة..."
+              />
+            </div>
+            <div class="toolbar-actions">
+              <select id="accountingStatusFilter" aria-label="تصفية حسب حالة السداد">
+                <option value="all">كل الحالات</option>
+                <option value="open">غير مسددة (تشمل الجزئي والمتأخر)</option>
+                <option value="unpaid">غير مسددة</option>
+                <option value="partial">سداد جزئي</option>
+                <option value="overdue">متأخرة</option>
+                <option value="paid">مسددة</option>
+              </select>
+              <button class="btn btn-outline" id="btnAddPayable">+ دين لتاجر</button>
+              <button class="btn btn-primary" id="btnAddInvoice">+ فاتورة / دين زبون</button>
+            </div>
+          </div>
+
+          <div class="finance-kpis" id="financeKpis"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="tabs" id="accountingTabs">
+                <button class="tab active" data-atab="all">الكل</button>
+                <button class="tab" data-atab="receivable">ديون الزبائن (لنا)</button>
+                <button class="tab" data-atab="payable">ديون التجار (علينا)</button>
+              </div>
+            </div>
+            <div class="card-body" id="accountingContent"></div>
           </div>
         </section>
 
@@ -351,6 +395,7 @@
                 <div class="data-stat"><span>الزبائن</span><strong>0</strong></div>
                 <div class="data-stat"><span>المركبات</span><strong>0</strong></div>
                 <div class="data-stat"><span>سجلات الصيانة</span><strong>0</strong></div>
+                <div class="data-stat"><span>الفواتير والديون</span><strong>0</strong></div>
                 <div class="data-stat"><span>التذكيرات المسجلة</span><strong>0</strong></div>
               </div>
 
@@ -410,6 +455,14 @@
       </svg>
       <span>الصيانة</span>
     </button>
+    <button class="mobile-nav-item" data-view="accounting">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="2" y="5" width="20" height="14" rx="2"/>
+        <path d="M2 10h20"/>
+        <path d="M7 15h4"/>
+      </svg>
+      <span>الحسابات</span>
+    </button>
     <button class="mobile-nav-item" data-view="reminders">
       <span class="mobile-nav-badge hidden" id="mobileDueBadge">0</span>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -441,6 +494,7 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
+  <script src="accounting.js"></script>
   <script src="whatsapp.js"></script>
   <script src="localEngine.js"></script>
   <script src="app.js"></script>

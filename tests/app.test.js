@@ -541,3 +541,221 @@ test('standalone engine sends WhatsApp reminders with an injected native fetch',
   const dash = await engine.handleRequest('/api/dashboard');
   assert.equal(dash.stats.reminders_sent, 1);
 });
+
+test('accounting: invoices, partial payments, supplier debts, and dashboard finance stats', async () => {
+  const ctx = createTestContext({ todayStr: '2026-12-06', seed: false });
+  try {
+    const c = await reqJson(ctx, '/api/customers', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'ماجد الحربي', phone: '966500001111' }),
+    });
+    assert.equal(c.status, 201);
+
+    const created = await reqJson(ctx, '/api/accounting', {
+      method: 'POST',
+      body: JSON.stringify({
+        direction: 'receivable',
+        customer_id: c.body.customer.id,
+        party_name: 'ماجد الحربي',
+        party_phone: '966500001111',
+        service_type: 'صيانة 40 ألف كم',
+        txn_date: '2026-12-02',
+        due_date: '2026-12-04',
+        amount: 1000,
+        paid_amount: 200,
+        payment_method: 'transfer',
+      }),
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.transaction.remaining, 800);
+    assert.equal(created.body.transaction.status, 'overdue');
+
+    // paid_amount cannot exceed amount
+    const invalid = await reqJson(ctx, '/api/accounting', {
+      method: 'POST',
+      body: JSON.stringify({
+        direction: 'receivable',
+        party_name: 'ماجد الحربي',
+        amount: 100,
+        paid_amount: 200,
+      }),
+    });
+    assert.equal(invalid.status, 400);
+
+    const pay = await reqJson(ctx, `/api/accounting/${created.body.transaction.id}/payment`, {
+      method: 'POST',
+      body: JSON.stringify({ amount: 300 }),
+    });
+    assert.equal(pay.status, 200);
+    assert.equal(pay.body.transaction.paid_amount, 500);
+    assert.equal(pay.body.transaction.remaining, 500);
+    assert.equal(pay.body.transaction.status, 'overdue');
+
+    const overpay = await reqJson(ctx, `/api/accounting/${created.body.transaction.id}/payment`, {
+      method: 'POST',
+      body: JSON.stringify({ amount: 900 }),
+    });
+    assert.equal(overpay.status, 400);
+
+    await reqJson(ctx, '/api/accounting', {
+      method: 'POST',
+      body: JSON.stringify({
+        direction: 'payable',
+        party_name: 'مؤسسة الإطارات',
+        txn_date: '2026-12-05',
+        due_date: '2026-12-20',
+        amount: 400,
+        paid_amount: 0,
+        payment_method: 'credit',
+      }),
+    });
+
+    const list = await reqJson(ctx, '/api/accounting');
+    assert.equal(list.status, 200);
+    assert.equal(list.body.transactions.length, 2);
+    assert.equal(list.body.summary.receivable_total, 500);
+    assert.equal(list.body.summary.payable_total, 400);
+    assert.equal(list.body.summary.net_balance, 100);
+    assert.equal(list.body.summary.paid_this_month, 500);
+
+    const filtered = await reqJson(ctx, '/api/accounting?direction=payable&status=open');
+    assert.equal(filtered.body.transactions.length, 1);
+    assert.equal(filtered.body.transactions[0].party_name, 'مؤسسة الإطارات');
+
+    const customers = await reqJson(ctx, '/api/customers');
+    const linked = customers.body.customers.find((x) => x.id === c.body.customer.id);
+    assert.equal(linked.debt_remaining, 500);
+
+    const profile = await reqJson(ctx, `/api/customers/${c.body.customer.id}`);
+    assert.equal(profile.body.transactions.length, 1);
+
+    const dash = await reqJson(ctx, '/api/dashboard');
+    assert.equal(dash.body.stats.transactions, 2);
+    assert.equal(dash.body.stats.receivable_total, 500);
+    assert.equal(dash.body.stats.payable_total, 400);
+    assert.equal(dash.body.finance.net_balance, 100);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('accounting: clear-all removes transactions while keeping settings', async () => {
+  const ctx = createTestContext({ todayStr: '2026-12-06', seed: true });
+  try {
+    const before = await reqJson(ctx, '/api/accounting');
+    assert.ok(before.body.transactions.length > 0);
+    const clear = await reqJson(ctx, '/api/data', { method: 'DELETE' });
+    assert.equal(clear.status, 200);
+    const after = await reqJson(ctx, '/api/accounting');
+    assert.equal(after.body.transactions.length, 0);
+    const settings = await reqJson(ctx, '/api/settings');
+    assert.ok(settings.body.settings);
+  } finally {
+    ctx.close();
+  }
+});
+
+test('standalone accounting mirrors CRUD, payment, debt badges, and clear-all', async () => {
+  const mem = new Map();
+  const engine = createEngine({
+    storage: {
+      getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+      setItem: (k, v) => mem.set(k, v),
+    },
+    seed: false,
+    todayStr: '2026-12-06',
+  });
+
+  const c = await engine.handleRequest('/api/customers', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'ريم القحطاني', phone: '966555556666' }),
+  });
+  const tx = await engine.handleRequest('/api/accounting', {
+    method: 'POST',
+    body: JSON.stringify({
+      direction: 'receivable',
+      customer_id: c.customer.id,
+      party_name: 'ريم القحطاني',
+      party_phone: '966555556666',
+      service_type: 'فحص شامل',
+      txn_date: '2026-12-01',
+      due_date: '2026-12-05',
+      amount: 600,
+      paid_amount: 100,
+      payment_method: 'cash',
+    }),
+  });
+  assert.equal(tx.transaction.remaining, 500);
+  assert.equal(tx.transaction.status, 'overdue');
+  assert.equal(tx.summary.receivable_total, 500);
+
+  const paid = await engine.handleRequest(`/api/accounting/${tx.transaction.id}/payment`, {
+    method: 'POST',
+    body: JSON.stringify({ amount: 500 }),
+  });
+  assert.equal(paid.transaction.remaining, 0);
+  assert.equal(paid.transaction.status, 'paid');
+
+  const second = await engine.handleRequest('/api/accounting', {
+    method: 'POST',
+    body: JSON.stringify({
+      direction: 'payable',
+      party_name: 'مورد الزيوت',
+      txn_date: '2026-12-06',
+      amount: 250,
+      payment_method: 'transfer',
+    }),
+  });
+  assert.equal(second.summary.payable_total, 250);
+
+  await engine.handleRequest('/api/accounting', {
+    method: 'POST',
+    body: JSON.stringify({
+      direction: 'receivable',
+      customer_id: c.customer.id,
+      party_name: 'ريم القحطاني',
+      txn_date: '2026-12-06',
+      amount: 300,
+    }),
+  });
+  const list = await engine.handleRequest('/api/customers');
+  const withDebt = list.customers.find((x) => x.id === c.customer.id);
+  assert.equal(withDebt.debt_remaining, 300);
+
+  const profile = await engine.handleRequest(`/api/customers/${c.customer.id}`);
+  assert.equal(profile.transactions.length, 2);
+
+  const updated = await engine.handleRequest(`/api/accounting/${tx.transaction.id}`, {
+    method: 'PUT',
+    body: JSON.stringify({ notes: 'سددت نقداً', service_type: 'فحص شامل + غسيل' }),
+  });
+  assert.equal(updated.transaction.notes, 'سددت نقداً');
+
+  await engine.handleRequest('/api/data', { method: 'DELETE' });
+  const after = await engine.handleRequest('/api/accounting');
+  assert.equal(after.transactions.length, 0);
+  const dash = await engine.handleRequest('/api/dashboard');
+  assert.equal(dash.stats.transactions, 0);
+  assert.equal(dash.finance.receivable_total, 0);
+
+  // Customers can be deleted while their transactions remain detached
+  const c2 = await engine.handleRequest('/api/customers', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'زبون مؤقت', phone: '966500009999' }),
+  });
+  const tx2 = await engine.handleRequest('/api/accounting', {
+    method: 'POST',
+    body: JSON.stringify({
+      direction: 'receivable',
+      customer_id: c2.customer.id,
+      party_name: 'زبون مؤقت',
+      txn_date: '2026-12-06',
+      amount: 120,
+    }),
+  });
+  await engine.handleRequest(`/api/customers/${c2.customer.id}`, { method: 'DELETE' });
+  const all = await engine.handleRequest('/api/accounting');
+  const detached = all.transactions.find((t) => t.id === tx2.transaction.id);
+  assert.ok(detached);
+  assert.equal(detached.customer_id, null);
+});

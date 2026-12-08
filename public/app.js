@@ -1,11 +1,14 @@
 const state = {
   view: 'dashboard',
   reminderTab: 'due',
+  accountingTab: 'all',
+  accountingStatus: 'all',
   dashboard: null,
   customers: [],
   vehicles: [],
   maintenance: [],
   reminders: { queue: [], logs: [] },
+  accounting: { transactions: [], summary: {} },
   settings: {},
 };
 
@@ -21,6 +24,10 @@ const VIEW_META = {
   maintenance: {
     title: 'سجل الصيانة والمواعيد',
     subtitle: 'توثيق عمليات الصيانة الدورية واحتساب الموعد القادم تلقائياً',
+  },
+  accounting: {
+    title: 'المحاسبة والديون',
+    subtitle: 'فواتير الزبائن وديون التجار والموردين مع متابعة السداد والاستحقاق',
   },
   reminders: {
     title: 'مركز التذكيرات (قبل أسبوع)',
@@ -197,6 +204,52 @@ function statusBadge(vehicle) {
   return `<span class="badge badge-primary">مجدول • ${escapeHtml(vehicle.days_left_label)}</span>`;
 }
 
+function formatMoney(value) {
+  const num = Number(value || 0);
+  return `${num.toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })} ر.س`;
+}
+
+function paymentMethodLabel(method) {
+  if (method === 'cash') return 'نقداً';
+  if (method === 'card') return 'شبكة / بطاقة';
+  if (method === 'transfer') return 'تحويل بنكي';
+  if (method === 'credit') return 'آجل / أخرى';
+  return method || 'نقداً';
+}
+
+function transactionStatusBadge(tx) {
+  if (tx.status === 'paid') return '<span class="badge badge-success">مسددة</span>';
+  if (tx.status === 'overdue') {
+    return `<span class="badge badge-danger">متأخرة${
+      tx.days_overdue > 0 ? ` ${escapeHtml(tx.days_overdue)} يوم` : ''
+    }</span>`;
+  }
+  if (tx.status === 'partial') return '<span class="badge badge-warning">سداد جزئي</span>';
+  return '<span class="badge badge-neutral">غير مسددة</span>';
+}
+
+function buildDebtReminderUrl(tx) {
+  const phone = String(tx.party_phone || '').trim();
+  if (!phone || !tx.remaining || tx.remaining <= 0) return '';
+  const workshop = state.settings.workshop_name || 'الورشة';
+  const lines = [
+    `مرحباً ${tx.party_name || 'عزيزنا العميل'}،`,
+    `نذكّركم بأن المبلغ المتبقي لصالح ${workshop} هو ${formatMoney(tx.remaining)}.`,
+  ];
+  if (tx.service_type) lines.push(`البيان: ${tx.service_type}`);
+  if (tx.due_date) lines.push(`تاريخ الاستحقاق: ${tx.due_date}`);
+  lines.push('شكراً لتعاونكم.');
+  const message = lines.join('\n');
+  if (window.WhatsAppDelivery && typeof window.WhatsAppDelivery.buildWhatsAppUrl === 'function') {
+    return window.WhatsAppDelivery.buildWhatsAppUrl(phone, message) || '';
+  }
+  const digits = phone.replace(/[^\d]/g, '');
+  return digits ? `https://wa.me/${digits}?text=${encodeURIComponent(message)}` : '';
+}
+
 function switchView(viewName) {
   state.view = viewName;
   document.querySelectorAll('.nav-item, .mobile-nav-item').forEach((btn) => {
@@ -214,6 +267,7 @@ function switchView(viewName) {
   if (viewName === 'dashboard') loadDashboard();
   if (viewName === 'customers') loadCustomers();
   if (viewName === 'maintenance') loadMaintenance();
+  if (viewName === 'accounting') loadAccounting();
   if (viewName === 'reminders') loadReminders();
   if (viewName === 'settings') loadSettings();
 }
@@ -287,6 +341,16 @@ async function loadDashboard() {
       <div class="kpi-label">تذكيرات مرسلة / مسجلة</div>
       <div class="kpi-value">${dash.stats.reminders_sent}</div>
       <div class="kpi-note">إجمالي عمليات الصيانة: ${dash.stats.maintenance_records}</div>
+    </div>
+    <div class="kpi-card warning" role="button" tabindex="0" data-goto="accounting" style="cursor:pointer;">
+      <div class="kpi-label">ديون الزبائن المتبقية</div>
+      <div class="kpi-value">${formatMoney(dash.stats.receivable_total || 0)}</div>
+      <div class="kpi-note">${dash.stats.receivable_count || 0} فاتورة غير مسددة • متأخر: ${dash.stats.receivable_overdue_count || 0}</div>
+    </div>
+    <div class="kpi-card danger" role="button" tabindex="0" data-goto="accounting" style="cursor:pointer;">
+      <div class="kpi-label">ديون التجار والموردين (علينا)</div>
+      <div class="kpi-value">${formatMoney(dash.stats.payable_total || 0)}</div>
+      <div class="kpi-note">${dash.stats.payable_count || 0} دين مستحق • اضغط للمحاسبة</div>
     </div>
   `;
 
@@ -439,13 +503,19 @@ async function loadCustomers() {
               ${c.email ? ` • <span dir="ltr">${escapeHtml(c.email)}</span>` : ''}
             </div>
             <div class="customer-contact">التواصل المفضل: ${channelLabel(c.preferred_channel)}</div>
+            ${
+              Number(c.debt_remaining || 0) > 0
+                ? `<div class="customer-contact"><span class="badge badge-warning">مستحق عليه: ${formatMoney(c.debt_remaining)}</span></div>`
+                : ''
+            }
           </div>
           <button class="btn btn-sm btn-outline" data-view-customer="${c.id}">السجل الكامل</button>
         </div>
         ${c.notes ? `<div class="muted">${escapeHtml(c.notes)}</div>` : ''}
         ${vehiclesHtml}
         <div class="customer-actions">
-          <button class="btn btn-sm btn-outline" data-add-vehicle-for="${c.id}">+ إضافة مركبة</button>
+          <button class="btn btn-sm btn-primary" data-add-vehicle-for="${c.id}">+ إضافة مركبة</button>
+          <button class="btn btn-sm btn-outline" data-add-invoice-for="${c.id}">+ فاتورة / دين</button>
           <button class="btn btn-sm btn-outline" data-edit-customer="${c.id}">تعديل الزبون</button>
           <button class="btn btn-sm btn-danger-outline" data-delete-customer="${c.id}">حذف الزبون</button>
         </div>
@@ -511,6 +581,144 @@ async function loadMaintenance() {
           .join('')}
       </tbody>
     </table>`;
+}
+
+async function loadAccounting() {
+  const q = (document.getElementById('accountingSearchInput')?.value || '').trim();
+  const params = new URLSearchParams();
+  if (state.accountingTab !== 'all') params.set('direction', state.accountingTab);
+  if (state.accountingStatus !== 'all') params.set('status', state.accountingStatus);
+  if (q) params.set('q', q);
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  const data = await api(`/api/accounting${suffix}`);
+  state.accounting = data;
+  renderAccounting();
+}
+
+function renderAccounting() {
+  const summary = state.accounting.summary || {};
+  const transactions = state.accounting.transactions || [];
+
+  document.querySelectorAll('#accountingTabs .tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.atab === state.accountingTab);
+  });
+  const statusFilter = document.getElementById('accountingStatusFilter');
+  if (statusFilter) statusFilter.value = state.accountingStatus;
+
+  const kpis = document.getElementById('financeKpis');
+  if (kpis) {
+    kpis.innerHTML = `
+      <div class="finance-kpi receivable">
+        <span class="finance-label">ديون الزبائن المتبقية (لنا)</span>
+        <span class="finance-value">${formatMoney(summary.receivable_total || 0)}</span>
+        <span class="finance-note">${summary.receivable_count || 0} فاتورة • متأخر: ${formatMoney(
+          summary.receivable_overdue_total || 0
+        )} (${summary.receivable_overdue_count || 0})</span>
+      </div>
+      <div class="finance-kpi payable">
+        <span class="finance-label">ديون التجار والموردين (علينا)</span>
+        <span class="finance-value">${formatMoney(summary.payable_total || 0)}</span>
+        <span class="finance-note">${summary.payable_count || 0} دين • متأخر: ${formatMoney(
+          summary.payable_overdue_total || 0
+        )}</span>
+      </div>
+      <div class="finance-kpi collected">
+        <span class="finance-label">المحصّل من فواتير هذا الشهر</span>
+        <span class="finance-value">${formatMoney(summary.paid_this_month || 0)}</span>
+        <span class="finance-note">إجمالي فواتير الشهر: ${formatMoney(
+          summary.invoiced_this_month || 0
+        )}</span>
+      </div>
+      <div class="finance-kpi net">
+        <span class="finance-label">صافي الرصيد المتوقع</span>
+        <span class="finance-value">${formatMoney(summary.net_balance || 0)}</span>
+        <span class="finance-note">ديون الزبائن ناقص ديون التجار</span>
+      </div>
+    `;
+  }
+
+  const container = document.getElementById('accountingContent');
+  if (!container) return;
+  if (transactions.length === 0) {
+    container.innerHTML =
+      '<div class="empty-state">لا توجد فواتير أو ديون مطابقة. أضف فاتورة لزبون أو ديناً لتاجر للبدء.</div>';
+    return;
+  }
+
+  container.innerHTML = `
+    <div class="table-wrap">
+      <table class="responsive-table">
+        <thead>
+          <tr>
+            <th>التاريخ</th>
+            <th>الطرف</th>
+            <th>البيان / نوع الصيانة</th>
+            <th>المبلغ</th>
+            <th>المدفوع</th>
+            <th>المتبقي</th>
+            <th>الاستحقاق</th>
+            <th>طريقة الدفع</th>
+            <th>الحالة</th>
+            <th>إجراء</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${transactions
+            .map((t) => {
+              const isReceivable = t.direction === 'receivable';
+              const waUrl = isReceivable ? buildDebtReminderUrl(t) : '';
+              return `
+            <tr>
+              <td data-label="التاريخ">${formatDateBadge(t.txn_date)}</td>
+              <td data-label="الطرف">
+                <div class="debt-party">
+                  <strong>${escapeHtml(t.party_name)}</strong>
+                  <small>${t.party_phone ? phoneLinkHtml(t.party_phone) : '—'}</small>
+                  <span class="badge ${
+                    isReceivable ? 'badge-primary' : 'badge-danger'
+                  }">${isReceivable ? 'دين زبون (لنا)' : 'دين تاجر (علينا)'}</span>
+                </div>
+              </td>
+              <td data-label="البيان">
+                <div>${escapeHtml(t.service_type || '—')}</div>
+                ${t.notes ? `<small class="muted">${escapeHtml(t.notes)}</small>` : ''}
+              </td>
+              <td data-label="المبلغ"><span class="money">${formatMoney(t.amount)}</span></td>
+              <td data-label="المدفوع"><span class="money">${formatMoney(
+                t.paid_amount
+              )}</span></td>
+              <td data-label="المتبقي">
+                <strong class="money" style="${t.remaining > 0 ? 'color:var(--danger)' : 'color:var(--success)'}">
+                  ${formatMoney(t.remaining)}
+                </strong>
+              </td>
+              <td data-label="الاستحقاق">${t.due_date ? formatDateBadge(t.due_date) : '—'}</td>
+              <td data-label="طريقة الدفع">${paymentMethodLabel(t.payment_method)}</td>
+              <td data-label="الحالة">${transactionStatusBadge(t)}</td>
+              <td data-label="إجراء">
+                <div class="tx-actions">
+                  ${
+                    t.remaining > 0
+                      ? `<button class="btn btn-sm btn-primary" data-pay-transaction="${t.id}">سداد</button>`
+                      : ''
+                  }
+                  ${
+                    waUrl
+                      ? `<a class="btn btn-sm btn-whatsapp" href="${escapeHtml(
+                          waUrl
+                        )}" target="_blank" rel="noopener">تذكير واتساب</a>`
+                      : ''
+                  }
+                  <button class="btn btn-sm btn-outline" data-edit-transaction="${t.id}">تعديل</button>
+                  <button class="btn btn-sm btn-danger-outline" data-delete-transaction="${t.id}">حذف</button>
+                </div>
+              </td>
+            </tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    </div>`;
 }
 
 async function loadReminders() {
@@ -704,6 +912,7 @@ async function updateDataStats() {
       dash.stats.customers,
       dash.stats.vehicles,
       dash.stats.maintenance_records,
+      dash.stats.transactions,
       dash.stats.reminders_sent,
     ];
     const cards = statsEl.querySelectorAll('.data-stat strong');
@@ -775,6 +984,472 @@ function openCustomerModal(customer = null) {
       if (state.view === 'dashboard') loadDashboard();
     } catch (err) {
       showToast(err.message, 'error');
+    }
+  });
+}
+
+function customerOptionsHtml(selectedId = null) {
+  return state.customers
+    .map(
+      (c) =>
+        `<option value="${c.id}" ${Number(selectedId) === c.id ? 'selected' : ''}>${escapeHtml(
+          c.name
+        )} (${escapeHtml(c.phone)})</option>`
+    )
+    .join('');
+}
+
+async function openTransactionModal({
+  transaction = null,
+  direction = 'receivable',
+  customerId = null,
+} = {}) {
+  if (!state.customers.length) {
+    const data = await api('/api/customers');
+    state.customers = data.customers || [];
+  }
+  const isEdit = Boolean(transaction);
+  const tx = transaction || {};
+  const currentDirection = tx.direction || direction;
+  const today = todayISO();
+  const customersOptions = `<option value="">— بدون ربط بزبون مسجل —</option>${customerOptionsHtml(
+    tx.customer_id || customerId
+  )}`;
+
+  openModal(
+    isEdit
+      ? 'تعديل الفاتورة / الدين'
+      : currentDirection === 'payable'
+        ? 'إضافة دين لتاجر أو مورد'
+        : 'إضافة فاتورة أو دين لزبون',
+    `<form id="transactionForm" class="form-grid">
+      <div class="form-group full-width">
+        <label>نوع العملية *</label>
+        <select name="direction" id="txDirection">
+          <option value="receivable" ${currentDirection === 'receivable' ? 'selected' : ''}>دين زبون (لنا)</option>
+          <option value="payable" ${currentDirection === 'payable' ? 'selected' : ''}>دين تاجر / مورد (علينا)</option>
+        </select>
+      </div>
+      <div class="form-group full-width" id="txCustomerGroup">
+        <label>ربط بزبون مسجل (اختياري)</label>
+        <select name="customer_id" id="txCustomerSelect">${customersOptions}</select>
+      </div>
+      <div class="form-group">
+        <label>اسم الزبون / التاجر *</label>
+        <input type="text" name="party_name" id="txPartyName" required value="${escapeHtml(
+          tx.party_name || ''
+        )}" />
+      </div>
+      <div class="form-group">
+        <label>رقم الهاتف</label>
+        <input type="text" name="party_phone" id="txPartyPhone" dir="ltr" value="${escapeHtml(
+          tx.party_phone || ''
+        )}" />
+      </div>
+      <div class="form-group">
+        <label>نوع الصيانة / البيان</label>
+        <input type="text" name="service_type" value="${escapeHtml(
+          tx.service_type || ''
+        )}" placeholder="مثال: تغيير زيت وفحص دوري" />
+      </div>
+      <div class="form-group">
+        <label>تاريخ الفاتورة *</label>
+        <input type="date" name="txn_date" required value="${escapeHtml(
+          tx.txn_date || today
+        )}" />
+      </div>
+      <div class="form-group">
+        <label>تاريخ الاستحقاق</label>
+        <input type="date" name="due_date" value="${escapeHtml(tx.due_date || '')}" />
+      </div>
+      <div class="form-group">
+        <label>المبلغ الإجمالي (ر.س) *</label>
+        <input type="number" name="amount" step="0.01" min="0" required value="${escapeHtml(
+          tx.amount ?? ''
+        )}" />
+      </div>
+      <div class="form-group">
+        <label>المبلغ المدفوع (ر.س)</label>
+        <input type="number" name="paid_amount" step="0.01" min="0" value="${escapeHtml(
+          tx.paid_amount ?? 0
+        )}" />
+      </div>
+      <div class="form-group">
+        <label>طريقة الدفع</label>
+        <select name="payment_method">
+          <option value="cash" ${tx.payment_method === 'cash' ? 'selected' : ''}>نقداً</option>
+          <option value="card" ${tx.payment_method === 'card' ? 'selected' : ''}>شبكة / بطاقة</option>
+          <option value="transfer" ${tx.payment_method === 'transfer' ? 'selected' : ''}>تحويل بنكي</option>
+          <option value="credit" ${tx.payment_method === 'credit' ? 'selected' : ''}>آجل / أخرى</option>
+        </select>
+      </div>
+      <div class="form-group full-width">
+        <label>ملاحظات</label>
+        <textarea name="notes" rows="2">${escapeHtml(tx.notes || '')}</textarea>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-outline" onclick="closeModal()">إلغاء</button>
+        <button type="submit" class="btn btn-primary">${isEdit ? 'حفظ التعديلات' : 'حفظ الفاتورة'}</button>
+      </div>
+    </form>`
+  );
+
+  const directionSelect = document.getElementById('txDirection');
+  const customerGroup = document.getElementById('txCustomerGroup');
+  const customerSelect = document.getElementById('txCustomerSelect');
+  const partyName = document.getElementById('txPartyName');
+  const partyPhone = document.getElementById('txPartyPhone');
+
+  if (!isEdit && !tx.party_name) {
+    const preselected = state.customers.find(
+      (item) => item.id === Number(tx.customer_id || customerId)
+    );
+    if (preselected) {
+      partyName.value = preselected.name;
+      partyPhone.value = preselected.phone;
+    }
+  }
+
+  const syncDirection = () => {
+    const payable = directionSelect.value === 'payable';
+    customerGroup.style.display = payable ? 'none' : '';
+    if (payable) customerSelect.value = '';
+  };
+  syncDirection();
+  directionSelect.addEventListener('change', syncDirection);
+
+  customerSelect.addEventListener('change', () => {
+    const c = state.customers.find((item) => item.id === Number(customerSelect.value));
+    if (c) {
+      partyName.value = c.name;
+      partyPhone.value = c.phone;
+    }
+  });
+
+  document.getElementById('transactionForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = Object.fromEntries(new FormData(e.target).entries());
+    if (payload.direction === 'payable') payload.customer_id = '';
+    try {
+      if (isEdit) {
+        await api(`/api/accounting/${tx.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        showToast('تم تحديث الفاتورة', 'success');
+      } else {
+        await api('/api/accounting', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        showToast('تم حفظ الفاتورة / الدين بنجاح', 'success');
+      }
+      closeModal();
+      await Promise.all([refreshGlobalIndicators()]);
+      if (state.view === 'accounting') loadAccounting();
+      if (state.view === 'customers') loadCustomers();
+      if (state.view === 'dashboard') loadDashboard();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+function openPaymentModal(transactionId) {
+  const tx = (state.accounting.transactions || []).find((t) => t.id === transactionId);
+  if (!tx) return;
+  if (!(tx.remaining > 0)) {
+    showToast('هذه الفاتورة مسددة بالكامل', 'info');
+    return;
+  }
+  openModal(
+    `تسجيل سداد — ${tx.party_name}`,
+    `<form id="paymentForm" class="form-grid">
+      <div class="form-group full-width">
+        <div class="vehicle-box">
+          <div><strong>البيان:</strong> ${escapeHtml(tx.service_type || 'فاتورة')}</div>
+          <div><strong>الإجمالي:</strong> ${formatMoney(tx.amount)}</div>
+          <div><strong>المدفوع سابقاً:</strong> ${formatMoney(tx.paid_amount)}</div>
+          <div><strong>المتبقي:</strong> <strong style="color:var(--danger)">${formatMoney(
+            tx.remaining
+          )}</strong></div>
+        </div>
+      </div>
+      <div class="form-group full-width">
+        <label>مبلغ السداد (ر.س) *</label>
+        <input type="number" name="amount" id="paymentAmount" step="0.01" min="0.01" max="${tx.remaining}" required value="${tx.remaining}" />
+        <div class="preset-row">
+          <button type="button" class="preset-btn" id="payRemainingBtn">سداد المبلغ المتبقي (${formatMoney(
+            tx.remaining
+          )})</button>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-outline" onclick="closeModal()">إلغاء</button>
+        <button type="submit" class="btn btn-primary">تسجيل السداد</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('payRemainingBtn').addEventListener('click', () => {
+    document.getElementById('paymentAmount').value = tx.remaining;
+  });
+
+  document.getElementById('paymentForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const amount = new FormData(e.target).get('amount');
+    try {
+      await api(`/api/accounting/${tx.id}/payment`, {
+        method: 'POST',
+        body: JSON.stringify({ amount }),
+      });
+      showToast('تم تسجيل السداد بنجاح', 'success');
+      closeModal();
+      await Promise.all([refreshGlobalIndicators()]);
+      if (state.view === 'accounting') loadAccounting();
+      if (state.view === 'customers') loadCustomers();
+      if (state.view === 'dashboard') loadDashboard();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+async function openQuickAddCustomerModal() {
+  if (!state.customers.length) {
+    try {
+      const data = await api('/api/customers');
+      state.customers = data.customers || [];
+    } catch {
+      // ignore; duplicate detection is only a hint
+    }
+  }
+  const today = todayISO();
+  openModal(
+    'تسجيل سريع لزبون',
+    `<form id="quickAddForm" class="form-grid">
+      <div class="quick-section full-width">
+        <div class="quick-section-head">
+          <strong>بيانات الزبون (مطلوبة)</strong>
+          <span class="muted">الاسم والهاتف فقط</span>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>اسم الزبون *</label>
+            <input type="text" name="name" required placeholder="مثال: محمد أحمد" />
+          </div>
+          <div class="form-group">
+            <label>رقم الجوال *</label>
+            <input type="text" name="phone" dir="ltr" required placeholder="966501234567" />
+          </div>
+        </div>
+        <div class="muted" id="quickDuplicateHint"></div>
+      </div>
+
+      <div class="quick-section full-width">
+        <div class="quick-section-head">
+          <strong>المركبة (اختياري)</strong>
+          <label class="form-inline-check">
+            <input type="checkbox" id="quickVehicleToggle" />
+            إضافة مركبة الآن
+          </label>
+        </div>
+        <div class="form-grid" id="quickVehicleFields" style="display:none;">
+          <div class="form-group">
+            <label>الشركة المصنعة</label>
+            <input type="text" name="make" placeholder="تويوتا" />
+          </div>
+          <div class="form-group">
+            <label>الموديل</label>
+            <input type="text" name="model" placeholder="كامري" />
+          </div>
+          <div class="form-group">
+            <label>رقم اللوحة</label>
+            <input type="text" name="plate_number" placeholder="أ ب ج 1234" />
+          </div>
+          <div class="form-group">
+            <label>سنة الصنع</label>
+            <input type="number" name="year" placeholder="2023" />
+          </div>
+          <div class="form-group">
+            <label>قراءة العداد (كم)</label>
+            <input type="number" name="current_mileage" placeholder="0" />
+          </div>
+          <div class="form-group">
+            <label>تاريخ الصيانة القادمة</label>
+            <input type="date" name="next_maintenance_date" value="${addDaysISO(today, 90)}" />
+          </div>
+        </div>
+      </div>
+
+      <div class="quick-section full-width">
+        <div class="quick-section-head">
+          <strong>فاتورة / دين (اختياري)</strong>
+          <label class="form-inline-check">
+            <input type="checkbox" id="quickInvoiceToggle" />
+            تسجيل فاتورة الآن
+          </label>
+        </div>
+        <div class="form-grid" id="quickInvoiceFields" style="display:none;">
+          <div class="form-group">
+            <label>نوع الصيانة / البيان</label>
+            <input type="text" name="service_type" placeholder="تغيير زيت وفحص دوري" />
+          </div>
+          <div class="form-group">
+            <label>المبلغ الإجمالي (ر.س)</label>
+            <input type="number" name="amount" step="0.01" min="0" placeholder="0" />
+          </div>
+          <div class="form-group">
+            <label>المبلغ المدفوع (ر.س)</label>
+            <input type="number" name="paid_amount" step="0.01" min="0" placeholder="0" />
+          </div>
+          <div class="form-group">
+            <label>تاريخ الاستحقاق</label>
+            <input type="date" name="due_date" />
+          </div>
+          <div class="form-group">
+            <label>طريقة الدفع</label>
+            <select name="payment_method">
+              <option value="cash">نقداً</option>
+              <option value="card">شبكة / بطاقة</option>
+              <option value="transfer">تحويل بنكي</option>
+              <option value="credit">آجل / أخرى</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>ملاحظات</label>
+            <input type="text" name="notes" />
+          </div>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-outline" onclick="closeModal()">إلغاء</button>
+        <button type="submit" class="btn btn-primary">حفظ الزبون</button>
+      </div>
+    </form>`
+  );
+
+  const form = document.getElementById('quickAddForm');
+  const vehicleToggle = document.getElementById('quickVehicleToggle');
+  const vehicleFields = document.getElementById('quickVehicleFields');
+  const invoiceToggle = document.getElementById('quickInvoiceToggle');
+  const invoiceFields = document.getElementById('quickInvoiceFields');
+  const phoneInput = form.querySelector('input[name="phone"]');
+  const hint = document.getElementById('quickDuplicateHint');
+
+  vehicleToggle.addEventListener('change', () => {
+    vehicleFields.style.display = vehicleToggle.checked ? '' : 'none';
+  });
+  invoiceToggle.addEventListener('change', () => {
+    invoiceFields.style.display = invoiceToggle.checked ? '' : 'none';
+  });
+
+  const normalizePhone = (value) => String(value || '').replace(/[^\d]/g, '');
+  const checkDuplicate = () => {
+    const digits = normalizePhone(phoneInput.value);
+    if (digits.length < 6) {
+      hint.textContent = '';
+      return;
+    }
+    const existing = state.customers.find((c) => normalizePhone(c.phone) === digits);
+    hint.textContent = existing
+      ? `سيتم استخدام الزبون المسجل: ${existing.name}`
+      : 'رقم جديد — سيتم إنشاء زبون جديد';
+  };
+  phoneInput.addEventListener('input', checkDuplicate);
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const payload = Object.fromEntries(fd.entries());
+    const name = String(payload.name || '').trim();
+    const phone = String(payload.phone || '').trim();
+    if (!name || !phone) {
+      showToast('الاسم ورقم الهاتف مطلوبان', 'error');
+      return;
+    }
+    if (vehicleToggle.checked && (!payload.make || !payload.model || !payload.plate_number)) {
+      showToast('أكمل بيانات المركبة (الشركة، الموديل، رقم اللوحة) أو ألغِ تفعيلها', 'error');
+      return;
+    }
+    const amount = Number(payload.amount || 0);
+    const paidAmount = Number(payload.paid_amount || 0);
+    if (invoiceToggle.checked && !(amount > 0)) {
+      showToast('أدخل مبلغ الفاتورة أو ألغِ تفعيل تسجيل الفاتورة', 'error');
+      return;
+    }
+    if (invoiceToggle.checked && (paidAmount < 0 || paidAmount > amount)) {
+      showToast('المبلغ المدفوع يجب أن يكون بين صفر وإجمالي الفاتورة', 'error');
+      return;
+    }
+    const submitBtn = form.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    try {
+      const customersData = await api('/api/customers');
+      const digits = normalizePhone(phone);
+      let customer = (customersData.customers || []).find(
+        (c) => normalizePhone(c.phone) === digits
+      );
+      let reused = Boolean(customer);
+      if (!customer) {
+        const res = await api('/api/customers', {
+          method: 'POST',
+          body: JSON.stringify({ name, phone }),
+        });
+        customer = res.customer;
+      }
+
+      let vehicleCreated = false;
+      if (vehicleToggle.checked) {
+        await api('/api/vehicles', {
+          method: 'POST',
+          body: JSON.stringify({
+            customer_id: customer.id,
+            make: payload.make,
+            model: payload.model,
+            plate_number: payload.plate_number,
+            year: payload.year || '',
+            current_mileage: payload.current_mileage || 0,
+            next_maintenance_date: payload.next_maintenance_date || '',
+          }),
+        });
+        vehicleCreated = true;
+      }
+
+      let invoiceCreated = false;
+      if (invoiceToggle.checked) {
+        await api('/api/accounting', {
+          method: 'POST',
+          body: JSON.stringify({
+            direction: 'receivable',
+            customer_id: customer.id,
+            party_name: customer.name,
+            party_phone: customer.phone,
+            service_type: payload.service_type || '',
+            txn_date: todayISO(),
+            due_date: payload.due_date || '',
+            amount,
+            paid_amount: paidAmount,
+            payment_method: payload.payment_method || 'cash',
+            notes: payload.notes || '',
+          }),
+        });
+        invoiceCreated = true;
+      }
+
+      closeModal();
+      const parts = [reused ? 'تم استخدام الزبون المسجل' : 'تمت إضافة الزبون'];
+      if (vehicleCreated) parts.push('المركبة');
+      if (invoiceCreated) parts.push('الفاتورة');
+      showToast(`${parts.join(' + ')} بنجاح`, 'success');
+      await Promise.all([loadCustomers(), refreshGlobalIndicators()]);
+      if (state.view === 'accounting') loadAccounting();
+      if (state.view === 'dashboard') loadDashboard();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      submitBtn.disabled = false;
     }
   });
 }
@@ -1021,7 +1696,11 @@ async function openMaintenanceModal(preselectedVehicleId = null) {
 
 async function openCustomerProfileModal(customerId) {
   const data = await api(`/api/customers/${customerId}`);
-  const { customer, vehicles, records, reminders } = data;
+  const { customer, vehicles, records, reminders, transactions = [] } = data;
+  const totalRemaining = transactions.reduce(
+    (sum, t) => sum + Math.max(0, Number(t.remaining || 0)),
+    0
+  );
   openModal(
     `سجل الزبون: ${customer.name}`,
     `
@@ -1031,6 +1710,34 @@ async function openCustomerProfileModal(customerId) {
         ${customer.email ? `<div><strong>البريد:</strong> <span dir="ltr">${escapeHtml(customer.email)}</span></div>` : ''}
         <div><strong>قناة التذكير:</strong> ${channelLabel(customer.preferred_channel)}</div>
         ${customer.notes ? `<div><strong>ملاحظات:</strong> ${escapeHtml(customer.notes)}</div>` : ''}
+        <div><strong>إجمالي المتبقي عليه:</strong> ${formatMoney(totalRemaining)}</div>
+      </div>
+
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
+          <h4 style="margin:0;">الفواتير والديون (${transactions.length})</h4>
+          <button class="btn btn-sm btn-primary" data-add-invoice-for="${customer.id}">+ إضافة فاتورة / دين</button>
+        </div>
+        ${
+          transactions.length === 0
+            ? '<div class="muted">لا توجد فواتير أو ديون مسجلة لهذا الزبون</div>'
+            : transactions
+                .map(
+                  (t) => `
+          <div class="vehicle-box" style="margin-bottom:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong>${escapeHtml(t.txn_date)} — ${escapeHtml(t.service_type || 'فاتورة')}</strong>
+              ${transactionStatusBadge(t)}
+            </div>
+            <div class="muted">
+              المبلغ: ${formatMoney(t.amount)} • المدفوع: ${formatMoney(t.paid_amount)} •
+              المتبقي: <strong>${formatMoney(t.remaining)}</strong>
+              ${t.due_date ? ` • الاستحقاق: ${escapeHtml(t.due_date)}` : ''}
+            </div>
+          </div>`
+                )
+                .join('')
+        }
       </div>
 
       <div>
@@ -1136,7 +1843,7 @@ function openClearAllDataModal() {
     'تحذير: حذف جميع البيانات نهائياً',
     `<div class="warning-box">
       <strong>تنبيه هام قبل الحذف</strong>
-      <p>سيتم حذف جميع بيانات الزبائن والمركبات وسجلات الصيانة وسجل التذكيرات من هذا الجهاز نهائياً.</p>
+      <p>سيتم حذف جميع بيانات الزبائن والمركبات وسجلات الصيانة والفواتير والديون وسجل التذكيرات من هذا الجهاز نهائياً.</p>
       <p>لا يمكن التراجع عن هذه العملية مطلقاً. يُفضّل حفظ نسخة احتياطية أولاً من زر «حفظ نسخة احتياطية على الجهاز».</p>
       <p>تبقى إعدادات المركز وقنوات الإرسال كما هي.</p>
     </div>
@@ -1261,9 +1968,34 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.getElementById('btnAddCustomer').addEventListener('click', () => openCustomerModal());
+  document.getElementById('btnQuickAddCustomer')?.addEventListener('click', () =>
+    openQuickAddCustomerModal()
+  );
+  document.getElementById('btnAddInvoice')?.addEventListener('click', () =>
+    openTransactionModal({ direction: 'receivable' })
+  );
+  document.getElementById('btnAddPayable')?.addEventListener('click', () =>
+    openTransactionModal({ direction: 'payable' })
+  );
   document.getElementById('btnAddVehicleStandalone').addEventListener('click', () =>
     openVehicleModal()
   );
+
+  let acctTimer = null;
+  document.getElementById('accountingSearchInput')?.addEventListener('input', () => {
+    clearTimeout(acctTimer);
+    acctTimer = setTimeout(loadAccounting, 220);
+  });
+  document.getElementById('accountingStatusFilter')?.addEventListener('change', (e) => {
+    state.accountingStatus = e.target.value;
+    loadAccounting();
+  });
+  document.querySelectorAll('#accountingTabs .tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.accountingTab = btn.dataset.atab;
+      loadAccounting();
+    });
+  });
 
   let custTimer = null;
   document.getElementById('customerSearchInput').addEventListener('input', () => {
@@ -1311,12 +2043,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   async function collectBackupJson() {
     if (localEngine) return localEngine.exportBackup();
-    const [cust, veh, maint, rem, set] = await Promise.all([
+    const [cust, veh, maint, rem, set, acct] = await Promise.all([
       api('/api/customers'),
       api('/api/vehicles'),
       api('/api/maintenance'),
       api('/api/reminders'),
       api('/api/settings'),
+      api('/api/accounting'),
     ]);
     return JSON.stringify(
       {
@@ -1324,6 +2057,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         vehicles: veh.vehicles,
         maintenance_records: maint.records,
         reminders_log: rem.logs,
+        transactions: acct.transactions,
         settings: set.settings,
       },
       null,
@@ -1430,6 +2164,44 @@ document.addEventListener('DOMContentLoaded', async () => {
     const addVehBtn = e.target.closest('[data-add-vehicle-for]');
     if (addVehBtn) {
       openVehicleModal({ customerId: Number(addVehBtn.dataset.addVehicleFor) });
+      return;
+    }
+
+    const addInvoiceBtn = e.target.closest('[data-add-invoice-for]');
+    if (addInvoiceBtn) {
+      openTransactionModal({
+        direction: 'receivable',
+        customerId: Number(addInvoiceBtn.dataset.addInvoiceFor),
+      });
+      return;
+    }
+
+    const payTxBtn = e.target.closest('[data-pay-transaction]');
+    if (payTxBtn) {
+      openPaymentModal(Number(payTxBtn.dataset.payTransaction));
+      return;
+    }
+
+    const editTxBtn = e.target.closest('[data-edit-transaction]');
+    if (editTxBtn) {
+      const tid = Number(editTxBtn.dataset.editTransaction);
+      const tx = (state.accounting.transactions || []).find((t) => t.id === tid);
+      if (tx) openTransactionModal({ transaction: tx });
+      return;
+    }
+
+    const delTxBtn = e.target.closest('[data-delete-transaction]');
+    if (delTxBtn) {
+      if (!confirm('هل تريد حذف هذه الفاتورة / الدين نهائياً؟')) return;
+      try {
+        await api(`/api/accounting/${delTxBtn.dataset.deleteTransaction}`, { method: 'DELETE' });
+        showToast('تم حذف الفاتورة / الدين', 'success');
+        await Promise.all([refreshGlobalIndicators()]);
+        if (state.view === 'accounting') loadAccounting();
+        if (state.view === 'customers') loadCustomers();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
       return;
     }
 
