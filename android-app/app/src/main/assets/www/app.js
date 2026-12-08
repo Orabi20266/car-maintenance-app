@@ -727,6 +727,11 @@ async function loadReminders() {
   renderRemindersTab();
 }
 
+function isFreeReminderMode() {
+  const mode = state.settings?.delivery_mode || 'simulation';
+  return mode === 'simulation';
+}
+
 function renderRemindersTab() {
   const tab = state.reminderTab;
   document.querySelectorAll('#reminderTabs .tab').forEach((btn) => {
@@ -838,13 +843,18 @@ function renderRemindersTab() {
               <td data-label="معاينة الرسالة" class="td-stack" style="max-width:300px;"><div class="message-preview-box">${escapeHtml(v.message_preview)}</div></td>
               <td data-label="إرسال">
                 <div class="mini-item-actions">
-                  <button class="btn btn-sm btn-primary" data-send-reminder="${v.id}">
+                  ${
+                    isFreeReminderMode() && v.whatsapp_url
+                      ? `<a class="btn btn-sm btn-primary" href="${escapeHtml(v.whatsapp_url)}" target="_blank" rel="noopener" data-wa-record="${v.id}">إرسال واتساب (مجاني)</a>
+                         <button class="btn btn-sm btn-outline" data-send-reminder="${v.id}">تسجيل فقط</button>`
+                      : `<button class="btn btn-sm btn-primary" data-send-reminder="${v.id}">
                     ${v.already_reminded ? 'إعادة إرسال' : 'إرسال الآن'}
                   </button>
                   ${
                     v.whatsapp_url
                       ? `<a class="btn btn-sm btn-whatsapp" href="${escapeHtml(v.whatsapp_url)}" target="_blank" rel="noopener">واتساب</a>`
                       : ''
+                  }`
                   }
                 </div>
               </td>
@@ -1794,6 +1804,19 @@ async function openCustomerProfileModal(customerId) {
   );
 }
 
+async function recordWhatsAppReminder(vehicleId) {
+  try {
+    await api(`/api/reminders/send/${vehicleId}`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    await refreshGlobalIndicators();
+    if (state.view === 'reminders') await loadReminders();
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 async function triggerSingleReminder(vehicleId) {
   try {
     const res = await api(`/api/reminders/send/${vehicleId}`, {
@@ -2146,6 +2169,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const gotoBtn = e.target.closest('[data-goto]');
     if (gotoBtn) {
       switchView(gotoBtn.dataset.goto);
+      return;
+    }
+
+    const waRecordBtn = e.target.closest('[data-wa-record]');
+    if (waRecordBtn) {
+      recordWhatsAppReminder(Number(waRecordBtn.dataset.waRecord));
       return;
     }
 
